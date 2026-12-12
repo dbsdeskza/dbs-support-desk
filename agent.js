@@ -165,8 +165,10 @@ async function collectSecurityPosture() {
       const j = out ? JSON.parse(out) : null;
       if (j) {
         if (Array.isArray(j.av)) val.av = j.av.map(a => {
-          const hex = Number(a.s).toString(16).padStart(6, '0');
-          return { name: a.n, enabled: hex.substr(2, 2) === '10', defsOutdated: hex.substr(4, 2) === '10' };
+          const st = Number(a.s) || 0;
+          // WSC productState: byte2 bit 0x10 = real-time protection on
+          // (Defender reports 0x11 when on), byte3 bit 0x10 = defs outdated
+          return { name: a.n, enabled: !!((st >> 8) & 0x10), defsOutdated: !!(st & 0x10) };
         }).filter(a => a.name);
         val.firewall = +j.fw > 0;
         val.pendingReboot = !!String(j.reboot || '').trim();
