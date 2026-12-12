@@ -93,16 +93,69 @@ async function collectSnapshot() {
   };
 }
 
+// Installed-software inventory — refreshed at most once per 24h, sent with
+// heartbeats so EduDesk can reconcile installs against license allocations.
+let swCache = { at: 0, list: null };
+
+async function collectInstalledSoftware() {
+  if (swCache.list && Date.now() - swCache.at < 24 * 3600e3) return swCache.list;
+  let list = null;
+  try {
+    if (process.platform === 'win32') {
+      const { exec } = require('child_process');
+      const cmd = 'powershell -NoProfile -Command "' +
+        "$p=@('HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*','HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*','HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*');" +
+        ' Get-ItemProperty $p -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -and -not $_.SystemComponent -and -not $_.ParentKeyName } | Select-Object -ExpandProperty DisplayName -Unique | Sort-Object | ConvertTo-Json"';
+      const stdout = await new Promise(res => exec(cmd, { maxBuffer: 8 * 1024 * 1024 }, (e, out) => res(e ? '' : (out || ''))));
+      const parsed = stdout ? JSON.parse(stdout) : [];
+      list = (Array.isArray(parsed) ? parsed : [parsed]).map(s => String(s).trim()).filter(Boolean).slice(0, 400);
+    } else if (process.platform === 'darwin') {
+      const fs = require('fs');
+      const names = new Set();
+      for (const d of ['/Applications', os.homedir() + '/Applications']) {
+        try { for (const f of fs.readdirSync(d)) if (f.endsWith('.app')) names.add(f.slice(0, -4)); } catch (e) {}
+      }
+      list = [...names].sort().slice(0, 400);
+    }
+  } catch (e) { /* leave list null */ }
+  if (list) swCache = { at: Date.now(), list };
+  return list;
+}
+
+let encCache = { at: 0, val: null };
+async function collectDiskEncryption() {
+  if (Date.now() - encCache.at < 24 * 3600e3) return encCache.val;
+  let val = null;
+  try {
+    const { exec } = require('child_process');
+    if (process.platform === 'win32') {
+      const cmd = "powershell -NoProfile -Command \"try { $v = Get-BitLockerVolume -ErrorAction Stop; $on = ($v | Where-Object { $_.ProtectionStatus -eq 1 }).Count; $tot = ($v | Where-Object { $_.VolumeStatus -ne 2 }).Count; if ($on -gt 0 -and $on -ge $tot) { 'yes' } elseif ($on -gt 0) { 'partial' } else { 'no' } } catch { '' }\"";
+      const out = await new Promise(res => exec(cmd, (e, o) => res(e ? '' : (o || ''))));
+      val = String(out).trim() || null;
+    } else if (process.platform === 'darwin') {
+      const out = await new Promise(res => exec('fdesetup status 2>/dev/null', (e, o) => res(e ? '' : (o || ''))));
+      val = /On/i.test(out) ? 'yes' : 'no';
+    }
+  } catch (e) {}
+  encCache = { at: Date.now(), val };
+  return val;
+}
+
 async function heartbeat() {
   const dev = loadDevice();
   if (!dev) return;
   try {
     const snap = await collectSnapshot();
+    const installedSoftware = await collectInstalledSoftware();
+    const diskEncrypted = await collectDiskEncryption();
     const res = await postJson('deviceHeartbeat', {
       deviceId: dev.deviceId, deviceKey: dev.deviceKey,
       hostname: snap.hostname, localIp: snap.localIp,
       currentUser: snap.currentUser, appVersion: snap.appVersion,
-      rustdeskId: snap.rustdeskId, metrics: snap.metrics
+      rustdeskId: snap.rustdeskId, metrics: snap.metrics,
+      osVersion: snap.osVersion || undefined,
+      diskEncrypted: diskEncrypted || undefined,
+      installedSoftware: installedSoftware || undefined
     });
     state.lastSeen = res.serverTime || new Date().toISOString();
     state.lastError = null;
