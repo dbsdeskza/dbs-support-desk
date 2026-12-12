@@ -75,6 +75,9 @@ async function collectSnapshot() {
   const mainDisk = (fsSize || []).find(f => f.mount === 'C:' || f.mount === '/') || (fsSize || [])[0];
   const remoteId = getRemoteId ? await grab(getRemoteId()) : null;
   const remoteUp = isRemoteRunning ? await grab(isRemoteRunning()) : null;
+  const disks = (fsSize || [])
+    .filter(f => f && f.size > 4e9 && f.mount)
+    .map(f => ({ mount: f.mount, free: Math.round(f.available / 1e9), total: Math.round(f.size / 1e9) }));
 
   return {
     serialNumber: sys && sys.serial ? String(sys.serial).trim() : '',
@@ -86,13 +89,19 @@ async function collectSnapshot() {
     appVersion: APP_VERSION,
     rustdeskId: remoteId || '',
     rustdeskUp: remoteUp,
+    disks,
     metrics: {
       cpuTemp: temp ? temp.main : null,
       cpuLoad: load ? Math.round(load.currentLoad * 10) / 10 : null,
       memUsed: mem ? Math.round(mem.active / 1e9 * 10) / 10 : null,
       memTotal: mem ? Math.round(mem.total / 1e9 * 10) / 10 : null,
       uptime: Math.round(os.uptime() / 360) / 10,   // hours, 1dp
-      battery: batt && batt.hasBattery ? { percent: batt.percent, charging: batt.isCharging } : null,
+      battery: batt && batt.hasBattery ? {
+        percent: batt.percent, charging: batt.isCharging,
+        cycles: batt.cycleCount != null ? batt.cycleCount : null,
+        health: (batt.designedCapacity && batt.maxCapacity)
+          ? Math.round(batt.maxCapacity / batt.designedCapacity * 100) : null
+      } : null,
       diskFree: mainDisk ? Math.round(mainDisk.available / 1e9) : null,
       diskTotal: mainDisk ? Math.round(mainDisk.size / 1e9) : null
     }
@@ -128,6 +137,57 @@ async function collectInstalledSoftware() {
   return list;
 }
 
+// Security posture — AV / firewall / pending reboot / update age / critical
+// events. Cached 6h: posture doesn't shift minute-to-minute and the PowerShell
+// probes aren't free. Older agents simply omit `health` → server treats as
+// "unknown" (never a failing check).
+let secCache = { at: 0, val: null };
+async function collectSecurityPosture() {
+  if (Date.now() - secCache.at < 6 * 3600e3) return secCache.val;
+  const val = {};
+  try {
+    const { exec } = require('child_process');
+    const run = (cmd, opts) => new Promise(res => exec(cmd, { maxBuffer: 4 * 1024 * 1024, windowsHide: true, ...opts }, (e, o) => res(e ? '' : (o || ''))));
+    if (process.platform === 'win32') {
+      const ps = 'powershell -NoProfile -ExecutionPolicy Bypass -Command "';
+      const out = await run(ps +
+        "$r=[ordered]@{};" +
+        "$r.av=@(Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntiVirusProduct -ErrorAction SilentlyContinue | ForEach-Object { @{n=$_.displayName;s=$_.productState} });" +
+        "$r.fw=(Get-NetFirewallProfile -ErrorAction SilentlyContinue | Where-Object {$_.Enabled -eq $true}).Count;" +
+        "$rb=@(); if(Test-Path 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Component Based Servicing\\RebootPending'){$rb+='cbs'};" +
+        " if(Test-Path 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\WindowsUpdate\\Auto Update\\RebootRequired'){$rb+='wu'};" +
+        " if(Get-Item 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\PendingFileRenameOperations' -ErrorAction SilentlyContinue){$rb+='pfro'};" +
+        "$r.reboot=($rb -join ',');" +
+        "$u=Get-CimInstance Win32_QuickFixEngineering -ErrorAction SilentlyContinue | Sort-Object InstalledOn -Descending | Select-Object -First 1;" +
+        " if($u -and $u.InstalledOn){$r.lastUpdate=$u.InstalledOn.ToString('yyyy-MM-dd')};" +
+        "$r.critEv=(Get-WinEvent -FilterHashtable @{LogName='System';Level=1;StartTime=(Get-Date).AddDays(-1)} -ErrorAction SilentlyContinue | Measure-Object).Count;" +
+        "$r | ConvertTo-Json -Compress -Depth 3" + '"', { timeout: 60000 });
+      const j = out ? JSON.parse(out) : null;
+      if (j) {
+        if (Array.isArray(j.av)) val.av = j.av.map(a => {
+          const hex = Number(a.s).toString(16).padStart(6, '0');
+          return { name: a.n, enabled: hex.substr(2, 2) === '10', defsOutdated: hex.substr(4, 2) === '10' };
+        }).filter(a => a.name);
+        val.firewall = +j.fw > 0;
+        val.pendingReboot = !!String(j.reboot || '').trim();
+        if (j.lastUpdate) val.lastUpdateInstalled = String(j.lastUpdate);
+        if (Number.isFinite(+j.critEv)) val.criticalEvents24h = +j.critEv;
+      }
+    } else if (process.platform === 'darwin') {
+      const fw = await run('defaults read /Library/Preferences/com.apple.alf globalstate 2>/dev/null');
+      if (fw.trim() !== '') val.firewall = /^[12]/.test(fw.trim());
+      const KNOWN_AV = /sophos|eset|bitdefender|avast|avg|norton|mcafee|kaspersky|crowdstrike|sentinel|defender|malwarebytes|intego|trend ?micro/i;
+      const apps = await run('ls /Applications 2>/dev/null');
+      const procs = await run('ps -axco comm 2>/dev/null');
+      const found = [...new Set((apps + '\n' + procs).split(/\r?\n/).map(s => s.trim()).filter(s => KNOWN_AV.test(s)))];
+      if (found.length) val.av = found.map(n => ({ name: n, enabled: true, defsOutdated: null }));
+      else val.av = [];
+    }
+  } catch (e) { log.warn('[agent] security posture:', e.message); }
+  secCache = { at: Date.now(), val };
+  return val;
+}
+
 let encCache = { at: 0, val: null };
 async function collectDiskEncryption() {
   if (Date.now() - encCache.at < 24 * 3600e3) return encCache.val;
@@ -154,6 +214,7 @@ async function heartbeat() {
     const snap = await collectSnapshot();
     const installedSoftware = await collectInstalledSoftware();
     const diskEncrypted = await collectDiskEncryption();
+    const health = await collectSecurityPosture();
     const res = await postJson('deviceHeartbeat', {
       deviceId: dev.deviceId, deviceKey: dev.deviceKey,
       hostname: snap.hostname, localIp: snap.localIp,
@@ -162,7 +223,9 @@ async function heartbeat() {
       metrics: snap.metrics,
       osVersion: snap.osVersion || undefined,
       diskEncrypted: diskEncrypted || undefined,
-      installedSoftware: installedSoftware || undefined
+      installedSoftware: installedSoftware || undefined,
+      health: (health && Object.keys(health).length) ? health : undefined,
+      disks: (snap.disks && snap.disks.length) ? snap.disks : undefined
     });
     state.lastSeen = res.serverTime || new Date().toISOString();
     state.lastError = null;
