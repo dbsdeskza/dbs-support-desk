@@ -2786,6 +2786,17 @@ app.whenReady().then(() => {
   // Set up other handlers
   setupRemoteSupportHandler();
   setupAutoUpdater();
+
+  // EduDesk360 device agent (enrolment + heartbeat)
+  require('./agent').init({
+    getRemoteId: async () => {
+      try {
+        const p = getRemoteSupportExePath();
+        if (!p || !fs.existsSync(p)) return null;
+        return await getRemoteSupportId(p);
+      } catch { return null; }
+    }
+  });
   
   // Set up auto-start (Windows and macOS)
   enableAutoStart().then(enabled => {

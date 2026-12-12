@@ -1186,3 +1186,66 @@ document.addEventListener('DOMContentLoaded', () => {
     
     console.log('Right-click enabled for form fields');
 });
+
+// ============================================================
+// EduDesk360 device agent — link status + enrolment
+// ============================================================
+function renderAgentLink(status) {
+    const el = document.getElementById('agent-link-area');
+    if (!el) return;
+    if (status.enrolled) {
+        el.innerHTML = `
+            <span style="color:#28a745;">&#9679;</span>
+            Linked to EduDesk${status.linkedToAsset ? ' (asset matched)' : ''}
+            <span class="text-muted">· ${status.hostname}</span>
+            &nbsp;<a href="#" id="agent-unlink" class="text-muted" style="font-size:11px;">unlink</a>
+            ${status.lastSeen ? `<div class="text-muted" style="font-size:10px;">last seen ${new Date(status.lastSeen).toLocaleString()}</div>` : ''}
+            ${status.lastError ? `<div style="color:#dc3545;font-size:10px;">${status.lastError}</div>` : ''}`;
+        el.querySelector('#agent-unlink').addEventListener('click', async (e) => {
+            e.preventDefault();
+            await ipcRenderer.invoke('agent-unlink');
+            refreshAgentLink();
+        });
+    } else {
+        el.innerHTML = `
+            <a href="#" id="agent-link-toggle" class="text-muted">Link this device to EduDesk</a>
+            <div id="agent-link-form" style="display:none; margin-top:6px;">
+                <div style="display:flex; gap:4px;">
+                    <input type="text" id="agent-code-input" class="form-control form-control-sm"
+                           placeholder="Pairing code" maxlength="8" style="text-transform:uppercase; text-align:center;">
+                    <button id="agent-enroll-btn" class="btn btn-sm btn-outline-primary" style="white-space:nowrap;">Link</button>
+                </div>
+                <div id="agent-link-msg" style="font-size:11px; margin-top:4px;"></div>
+            </div>`;
+        el.querySelector('#agent-link-toggle').addEventListener('click', (e) => {
+            e.preventDefault();
+            el.querySelector('#agent-link-form').style.display = 'block';
+            e.target.style.display = 'none';
+            el.querySelector('#agent-code-input').focus();
+        });
+        el.querySelector('#agent-enroll-btn').addEventListener('click', async () => {
+            const btn = el.querySelector('#agent-enroll-btn');
+            const msg = el.querySelector('#agent-link-msg');
+            const code = el.querySelector('#agent-code-input').value;
+            btn.disabled = true; msg.style.color = ''; msg.textContent = 'Linking...';
+            const res = await ipcRenderer.invoke('agent-enroll', code);
+            btn.disabled = false;
+            if (res.success) {
+                refreshAgentLink();
+            } else {
+                msg.style.color = '#dc3545';
+                msg.textContent = res.error || 'Enrolment failed';
+            }
+        });
+    }
+}
+
+async function refreshAgentLink() {
+    try {
+        renderAgentLink(await ipcRenderer.invoke('agent-get-status'));
+    } catch (e) {
+        console.error('agent status:', e);
+    }
+}
+
+document.addEventListener('DOMContentLoaded', refreshAgentLink);
