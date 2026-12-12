@@ -4,7 +4,7 @@
   "description": "DBS Support Desk Widget",
   "main": "main.js",
   "scripts": {
-    "start": "electron .",
+    "start": "set \"ELECTRON_RUN_AS_NODE=\"&& electron .",
     "pack": "electron-builder --dir",
     "dist": "electron-builder -p always",
     "build:win": "electron-builder --windows",

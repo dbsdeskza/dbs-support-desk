@@ -24,10 +24,14 @@ const { version: APP_VERSION } = require('./package.json');
 
 const API_BASE = 'https://europe-west1-inscape-rollout.cloudfunctions.net';
 const HEARTBEAT_MS = 30 * 60 * 1000;
+const POLL_MS = 60 * 1000;        // fast channel for staff commands (wake QS etc.)
 const FIRST_BEAT_DELAY_MS = 15 * 1000;
 
 let getRemoteId = null;          // injected by main.js (RustDesk ID lookup)
+let isRemoteRunning = null;      // injected: () => Promise<bool> — QS up?
+let launchRemote = null;         // injected: () => Promise — start the QS
 let heartbeatTimer = null;
+let pollTimer = null;
 const state = { lastSeen: null, lastError: null };
 
 const deviceFile = () => path.join(app.getPath('userData'), 'edudesk-device.json');
@@ -70,6 +74,7 @@ async function collectSnapshot() {
   const localNet = (nets || []).find(n => n.ip4 && !n.internal);
   const mainDisk = (fsSize || []).find(f => f.mount === 'C:' || f.mount === '/') || (fsSize || [])[0];
   const remoteId = getRemoteId ? await grab(getRemoteId()) : null;
+  const remoteUp = isRemoteRunning ? await grab(isRemoteRunning()) : null;
 
   return {
     serialNumber: sys && sys.serial ? String(sys.serial).trim() : '',
@@ -80,6 +85,7 @@ async function collectSnapshot() {
     currentUser: (users && users[0] && users[0].user) || os.userInfo().username || null,
     appVersion: APP_VERSION,
     rustdeskId: remoteId || '',
+    rustdeskUp: remoteUp,
     metrics: {
       cpuTemp: temp ? temp.main : null,
       cpuLoad: load ? Math.round(load.currentLoad * 10) / 10 : null,
@@ -152,7 +158,8 @@ async function heartbeat() {
       deviceId: dev.deviceId, deviceKey: dev.deviceKey,
       hostname: snap.hostname, localIp: snap.localIp,
       currentUser: snap.currentUser, appVersion: snap.appVersion,
-      rustdeskId: snap.rustdeskId, metrics: snap.metrics,
+      rustdeskId: snap.rustdeskId, rustdeskUp: snap.rustdeskUp,
+      metrics: snap.metrics,
       osVersion: snap.osVersion || undefined,
       diskEncrypted: diskEncrypted || undefined,
       installedSoftware: installedSoftware || undefined
@@ -172,14 +179,52 @@ async function heartbeat() {
   }
 }
 
+// Fast command channel — staff-triggered actions (currently: wake the QS).
+// Commands are consumed server-side, so each fires exactly once.
+async function poll() {
+  const dev = loadDevice();
+  if (!dev) return;
+  try {
+    // Also reports QS running-state so EduDesk's remote-readiness flag stays
+    // fresh (heartbeat only runs every 30min — too stale for Connect UX).
+    const remoteUp = isRemoteRunning ? await isRemoteRunning().catch(() => null) : null;
+    const res = await postJson('devicePoll', {
+      deviceId: dev.deviceId, deviceKey: dev.deviceKey,
+      rustdeskUp: remoteUp
+    });
+    const commands = Array.isArray(res.commands) ? res.commands : [];
+    for (const cmd of commands) {
+      if (cmd.type === 'launchRemote') {
+        log.info('[agent] launchRemote command received — starting remote support');
+        if (launchRemote) {
+          try { await launchRemote(); } catch (e) { log.warn(`[agent] remote launch failed: ${e.message}`); }
+        }
+        // Give the QS time to register online, then push a fresh heartbeat
+        // so EduDesk sees rustdeskUp + the current remote ID.
+        setTimeout(() => { if (loadDevice()) heartbeat(); }, 12000);
+      }
+    }
+  } catch (err) {
+    if (/invalid device key|device revoked|unknown device/i.test(err.message)) {
+      log.warn('[agent] enrolment invalidated server-side — unlinking locally');
+      stopLoop();
+      clearDevice();
+    }
+    // transient poll errors are silent — heartbeat carries lastError
+  }
+}
+
 function startLoop() {
   stopLoop();
   heartbeatTimer = setInterval(heartbeat, HEARTBEAT_MS);
+  pollTimer = setInterval(poll, POLL_MS);
   heartbeat();   // beat now, not in 30min
+  poll();
 }
 
 function stopLoop() {
   if (heartbeatTimer) { clearInterval(heartbeatTimer); heartbeatTimer = null; }
+  if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
 }
 
 async function enroll(code) {
@@ -208,6 +253,8 @@ async function enroll(code) {
 
 function init(opts) {
   getRemoteId = opts && opts.getRemoteId;
+  isRemoteRunning = opts && opts.isRemoteRunning;
+  launchRemote = opts && opts.launchRemote;
 
   ipcMain.handle('agent-get-status', () => {
     const dev = loadDevice();

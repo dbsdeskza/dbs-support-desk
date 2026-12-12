@@ -1704,24 +1704,44 @@ async function probeRemoteSupportWindowsInnerName(wrapperPath) {
   });
 }
 
-// Consolidated Remote Support launch handler
-function setupRemoteSupportHandler() {
-  // Prevent multiple initializations
-  if (isRemoteSupportHandlerInitialized) {
-    console.log('Remote Support handler already initialized');
-    return;
-  }
+// Is the QS remote-support client currently running? (heartbeat telemetry)
+async function isRemoteSupportRunning() {
+  try {
+    const { execSync } = require('child_process');
+    if (PLATFORM_CONFIG.isWindows) {
+      const exePath = getRemoteSupportExePath();
+      const wrapper = path.basename(exePath).replace(/\.exe$/i, '');
+      // Probe once, then cache — probing spawns the exe with --get-id (slow)
+      if (!isRemoteSupportRunning._inner) {
+        isRemoteSupportRunning._inner = await probeRemoteSupportWindowsInnerName(exePath).catch(() => wrapper);
+      }
+      const names = new Set([wrapper.toLowerCase() + '.exe', String(isRemoteSupportRunning._inner).toLowerCase() + '.exe']);
+      const out = execSync('tasklist /FO CSV /NH', { encoding: 'utf8', windowsHide: true });
+      return out.toLowerCase().split(/\r?\n/).some(l => {
+        const m = l.match(/^"([^"]+)"/);
+        return m && names.has(m[1]);
+      });
+    }
+    if (PLATFORM_CONFIG.isMac) {
+      // If the .app was never extracted, it cannot be running
+      const destDir = path.join(app.getPath('userData'), 'remote-support');
+      const existing = fs.existsSync(destDir) && fs.readdirSync(destDir).find(f => f.endsWith('.app'));
+      if (!existing) return false;
+      const bin = getAppBundleBinaryPath(path.join(destDir, existing));
+      if (!bin) return false;
+      const name = path.basename(bin);
+      try { execSync(`pgrep -f "${name}"`); return true; } catch { return false; }
+    }
+  } catch (e) { console.warn('isRemoteSupportRunning:', e.message); }
+  return false;
+}
 
-  console.log('Initializing Remote Support handler...');
-  
-  // Remove all existing 'launch-remote-support' handlers
-  ipcMain.removeHandler('launch-remote-support');
+// Shared launch body — used by the IPC handler AND the device-agent's
+// remote-wake command. Accepts optional password; 'generate' randomizes.
+async function launchRemoteSupportApp(password) {
+  console.log('Remote Support launch handler called');
 
-  // Add new handler - accepts optional password, launches exe, and returns ID
-  ipcMain.handle('launch-remote-support', async (event, password) => {
-    console.log('Remote Support launch handler called');
-
-    try {
+  try {
       // If 'generate' was passed, generate a random password
       if (password === 'generate') {
         password = generateRemoteSupportPassword();
@@ -1819,7 +1839,23 @@ function setupRemoteSupportHandler() {
       console.error('Remote Support handler error:', error);
       throw error;
     }
-  });
+}
+
+// Consolidated Remote Support launch handler
+function setupRemoteSupportHandler() {
+  // Prevent multiple initializations
+  if (isRemoteSupportHandlerInitialized) {
+    console.log('Remote Support handler already initialized');
+    return;
+  }
+
+  console.log('Initializing Remote Support handler...');
+
+  // Remove all existing 'launch-remote-support' handlers
+  ipcMain.removeHandler('launch-remote-support');
+
+  // Add new handler - accepts optional password, launches exe, and returns ID
+  ipcMain.handle('launch-remote-support', async (event, password) => launchRemoteSupportApp(password));
 
   isRemoteSupportHandlerInitialized = true;
   console.log('Remote Support handler initialized successfully');
@@ -2795,7 +2831,11 @@ app.whenReady().then(() => {
         if (!p || !fs.existsSync(p)) return null;
         return await getRemoteSupportId(p);
       } catch { return null; }
-    }
+    },
+    isRemoteRunning: isRemoteSupportRunning,
+    // Staff can ask this device to wake its QS (EduDesk "Connect" button).
+    // No password is forced — the QS prompt still requires customer approval.
+    launchRemote: () => launchRemoteSupportApp(null)
   });
   
   // Set up auto-start (Windows and macOS)
