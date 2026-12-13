@@ -26,7 +26,7 @@ jobs:
       - name: Fetch bundled QS dmgs
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release download build-assets --pattern "*.dmg" --dir tools/dbs-utilities --clobber
+        run: gh release download v0.0.0-build-assets --pattern "*.dmg" --dir tools/dbs-utilities --clobber
 
       # Builds dmg + zip (x64 + arm64) + latest-mac.yml. electron-builder's
       # own publish refuses to touch releases older than 2h, so upload
