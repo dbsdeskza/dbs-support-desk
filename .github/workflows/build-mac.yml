@@ -1,0 +1,37 @@
+name: Build macOS app
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-mac:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      # The QuickSupport macOS dmgs are gitignored (large binaries) — they live
+      # on the 'build-assets' release and get restored into tools/dbs-utilities
+      # so the widget ships remote support on mac too.
+      - name: Fetch bundled QS dmgs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release download build-assets --pattern "*.dmg" --dir tools/dbs-utilities --clobber
+
+      # Builds dmg + zip (x64 + arm64) + latest-mac.yml and publishes the
+      # assets onto the existing v{version} release via the github provider.
+      - name: Build macOS app (unsigned) + publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: npx electron-builder --mac --publish always
