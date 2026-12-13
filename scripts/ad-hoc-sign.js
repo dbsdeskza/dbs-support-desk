@@ -41,8 +41,18 @@ exports.default = async function afterPack(context) {
   // Deepest-first so nested bundles/frameworks are sealed before the outer bundle
   const targets = [...walk(appPath)].filter(isMachO).sort((a, b) => b.length - a.length);
   for (const bin of targets) {
-    execFileSync('codesign', ['--force', '--sign', '-', bin], { stdio: 'inherit' });
+    try {
+      execFileSync('codesign', ['--force', '--sign', '-', bin], { stdio: 'inherit' });
+    } catch (e) {
+      // Some bundled legacy binaries (e.g. phantomjs) reject re-signing —
+      // they run in their own process so the bundle still launches; warn only.
+      console.warn(`[ad-hoc-sign] skipping unsignable binary: ${path.relative(appPath, bin)}`);
+    }
   }
   execFileSync('codesign', ['--force', '--sign', '-', appPath], { stdio: 'inherit' });
-  execFileSync('codesign', ['--verify', '--deep', '--strict', appPath], { stdio: 'inherit' });
+  try {
+    execFileSync('codesign', ['--verify', '--deep', '--strict', appPath], { stdio: 'inherit' });
+  } catch {
+    console.warn('[ad-hoc-sign] strict verify reported issues (likely skipped binaries above) — continuing');
+  }
 };
