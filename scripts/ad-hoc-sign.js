@@ -8,10 +8,18 @@ const path = require('path');
 
 exports.default = async function afterPack(context) {
   if (context.electronPlatformName !== 'darwin') return;
+  const fs = require('fs');
+  const os = require('os');
   const appPath = path.join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`);
   const args = ['--force', '--deep', '--sign', '-'];
   const entitlements = path.join(context.packager.projectDir, 'assets/mac/entitlements.mac.plist');
-  try { require('fs').accessSync(entitlements); args.push('--entitlements', entitlements, '--options', 'runtime'); } catch {}
+  try {
+    // Normalize to LF — the file is committed with CRLF on Windows and
+    // codesign's plist parser rejects it ("AMFIUnserializeXML: syntax error").
+    const tmp = path.join(os.tmpdir(), 'dbs-entitlements.plist');
+    fs.writeFileSync(tmp, fs.readFileSync(entitlements, 'utf8').replace(/\r\n/g, '\n'));
+    args.push('--entitlements', tmp, '--options', 'runtime');
+  } catch {}
   execFileSync('codesign', [...args, appPath], { stdio: 'inherit' });
   execFileSync('codesign', ['--verify', '--deep', '--strict', appPath], { stdio: 'inherit' });
 };
