@@ -37,6 +37,10 @@ function* walk(dir) {
 
 exports.default = async function afterPack(context) {
   if (context.electronPlatformName !== 'darwin') return;
+  // Universal builds call afterPack once per arch on '-temp' dirs, then once
+  // more on the merged output. Signing the temp bundles makes their
+  // CodeResources differ → the lipo merge fails ("identical SHAs" check).
+  if (/-temp$/.test(context.appOutDir)) return;
   const appPath = path.join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`);
   // Deepest-first so nested bundles/frameworks are sealed before the outer bundle
   const targets = [...walk(appPath)].filter(isMachO).sort((a, b) => b.length - a.length);
