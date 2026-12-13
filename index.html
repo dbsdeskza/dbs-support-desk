@@ -553,7 +553,8 @@
     </div>
 
     <script>
-        document.getElementById('minimize-btn').addEventListener('click', () => {
+        const minBtn = document.getElementById('minimize-btn');
+        if (minBtn) minBtn.addEventListener('click', () => {
             window.require('electron').ipcRenderer.send('minimize-window');
         });
     </script>
