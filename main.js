@@ -2827,7 +2827,15 @@ app.whenReady().then(() => {
   require('./agent').init({
     getRemoteId: async () => {
       try {
-        const p = getRemoteSupportExePath();
+        let p;
+        if (PLATFORM_CONFIG.isMac) {
+          // macOS: the QS .app lives inside a bundled dmg — extract it the
+          // same way launchRemoteSupportApp does, then query its binary.
+          const rs = await ensureRemoteSupportMacApp();
+          p = rs && rs.binaryPath;
+        } else {
+          p = getRemoteSupportExePath();
+        }
         if (!p || !fs.existsSync(p)) return null;
         return await getRemoteSupportId(p);
       } catch { return null; }

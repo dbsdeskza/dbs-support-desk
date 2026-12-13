@@ -182,8 +182,85 @@ async function collectSecurityPosture() {
       const apps = await run('ls /Applications 2>/dev/null');
       const procs = await run('ps -axco comm 2>/dev/null');
       const found = [...new Set((apps + '\n' + procs).split(/\r?\n/).map(s => s.trim()).filter(s => KNOWN_AV.test(s)))];
-      if (found.length) val.av = found.map(n => ({ name: n, enabled: true, defsOutdated: null }));
-      else val.av = [];
+      val.av = found.map(n => ({ name: n, enabled: true, defsOutdated: null }));
+
+      // XProtect = macOS built-in anti-malware — always present, counts as
+      // "enabled AV" (like Defender) so no_av never false-fires on Macs.
+      const xp = await run('defaults read /Library/Apple/System/Library/CoreServices/XProtect.bundle/Contents/Info CFBundleShortVersionString 2>/dev/null');
+      val.av.push({ name: `XProtect${xp.trim() ? ' ' + xp.trim() : ''} (built-in)`, enabled: true, builtin: true, defsOutdated: null });
+      if (xp.trim()) val.xprotectVersion = xp.trim();
+
+      // Gatekeeper (assessment subsystem) — off means unsigned apps run freely
+      const gk = await run('spctl --status 2>/dev/null');
+      if (/enabled/i.test(gk)) val.gatekeeper = true;
+      else if (/disabled/i.test(gk)) val.gatekeeper = false;
+
+      // System Integrity Protection
+      const sip = await run('csrutil status 2>/dev/null');
+      if (/disabled/i.test(sip)) val.sip = false;
+      else if (/enabled/i.test(sip)) val.sip = true;
+
+      // Battery condition — si.battery() can't read design/max capacity on
+      // darwin, but macOS reports a health verdict: "Condition: Service
+      // Recommended | Replace Soon | Replace Now | Normal"
+      const power = await run('system_profiler SPPowerDataType 2>/dev/null', { timeout: 30000 });
+      const cond = power.match(/Condition:\s*(.+)/i);
+      if (cond) val.batteryCondition = cond[1].trim();
+      const cycles = power.match(/Cycle Count:\s*(\d+)/i);
+      if (cycles && !(val.battery && val.battery.cycles)) val.batteryCycles = +cycles[1];
+
+      // Pending software updates — same probe RMMs use. Output:
+      //   * Label: Command Line Tools for Xcode-27.2
+      //       Title: ..., Version: ..., Size: ..., Recommended: YES, Action: restart
+      const upd = await run('softwareupdate -l 2>/dev/null', { timeout: 120000 });
+      const items = [];
+      let cur = null;
+      for (const line of String(upd || '').split(/\r?\n/)) {
+        const m = line.match(/\*\s*(?:Label|Title):\s*(.+)/);
+        if (m) { cur = { label: m[1].trim() }; items.push(cur); continue; }
+        if (cur) {
+          const t = line.match(/Title:\s*([^,]+)/);
+          if (t && !cur.title) cur.title = t[1].trim();
+          if (/Action:\s*restart|requires.*restart/i.test(line)) cur.needsRestart = true;
+        }
+      }
+      if (items.length || /No new software available/i.test(upd)) {
+        val.pendingUpdates = items.slice(0, 20);
+        val.pendingUpdatesCount = items.length;
+        if (items.some(i => i.needsRestart)) val.pendingReboot = true;
+      }
+
+      // Last installed OS update date → feeds updates_stale. History order
+      // isn't guaranteed — take the most recent date found.
+      const hist = await run('softwareupdate --history 2>/dev/null | head -40', { timeout: 60000 });
+      let latest = null;
+      for (const l of String(hist || '').split(/\r?\n/)) {
+        const dm = l.match(/(\d{1,2})\/(\d{1,2})\/(\d{4})/) || l.match(/\d{4}-\d{2}-\d{2}/);
+        if (!dm) continue;
+        const d = dm[0].includes('-')
+          ? new Date(dm[0])
+          : new Date(+dm[3], +dm[1] - 1, +dm[2]);
+        if (!isNaN(d) && (!latest || d > latest)) latest = d;
+      }
+      if (latest) val.lastUpdateInstalled = latest.toISOString().slice(0, 10);
+
+      // Kernel panics in last 7 days
+      const panics = await run('find /Library/Logs/DiagnosticReports -name "*.panic" -mtime -7 2>/dev/null | wc -l');
+      const pc = parseInt(panics.trim(), 10);
+      if (Number.isFinite(pc)) val.kernelPanics7d = pc;
+
+      // Time Machine — only when configured; stale backups are a warning
+      const tmDest = await run('tmutil destinationinfo 2>/dev/null');
+      if (/Name\s*:/.test(tmDest)) {
+        val.backupConfigured = true;
+        const lb = await run('tmutil latestbackup 2>/dev/null');
+        const bm = String(lb || '').match(/(\d{4}-\d{2}-\d{2}-\d{6})/);
+        if (bm) {
+          const p = bm[1];
+          const d = new Date(`${p.slice(0, 4)}-${p.slice(5, 7)}-${p.slice(8, 10)}T${p.slice(11, 13)}:${p.slice(13, 15)}:${p.slice(15, 17)}`);
+          if (!isNaN(d)) val.lastBackup = d.toISOString();
+        }
+      }
     }
   } catch (e) { log.warn('[agent] security posture:', e.message); }
   secCache = { at: Date.now(), val };
