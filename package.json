@@ -89,7 +89,6 @@
         }
       ],
       "icon": "assets/DBS_Logo_512.png",
-      "identity": null,
       "hardenedRuntime": true,
       "gatekeeperAssess": false,
       "entitlements": "assets/mac/entitlements.mac.plist",
