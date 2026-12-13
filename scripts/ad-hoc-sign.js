@@ -1,18 +1,48 @@
-// electron-builder afterPack hook — ad-hoc sign the macOS .app.
-// Why: electron-builder v24 skips signing entirely when no Developer ID
-// identity exists (no automatic ad-hoc fallback). arm64 macOS requires at
-// least an ad-hoc signature — a fully unsigned app reports as "damaged".
-// This runs BEFORE dmg/zip creation, so all shipped artifacts are signed.
+// electron-builder afterPack hook — ad-hoc sign the macOS .app, inside-out.
+//
+// Why this exists:
+// - electron-builder v24 skips signing entirely when no Developer ID identity
+//   exists, and arm64 macOS requires at least an ad-hoc signature on every
+//   Mach-O — a fully unsigned download reports as "damaged".
+// - `codesign --deep` is NOT safe for Electron: it leaves nested binaries
+//   (Electron Framework, helpers) with signatures from a different identity
+//   than the main executable -> dyld aborts at launch with
+//   "mapped file (non-platform) have different Team IDs".
+// So we sign EVERY Mach-O file individually with the same ad-hoc identity,
+// deepest paths first, then the bundle last (matching Team IDs everywhere —
+// ad-hoc has none, which is consistent).
 const { execFileSync } = require('child_process');
 const path = require('path');
+const fs = require('fs');
+
+const MACHO_MAGICS = new Set([0xfeedface, 0xfeedfacf, 0xcefaedfe, 0xcffaedfe, 0xcafebabe, 0xcafebabf]);
+
+function isMachO(file) {
+  try {
+    const fd = fs.openSync(file, 'r');
+    const buf = Buffer.alloc(4);
+    fs.readSync(fd, buf, 0, 4, 0);
+    fs.closeSync(fd);
+    return MACHO_MAGICS.has(buf.readUInt32BE(0)) || MACHO_MAGICS.has(buf.readUInt32LE(0));
+  } catch { return false; }
+}
+
+function* walk(dir) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const p = path.join(dir, entry.name);
+    if (entry.isDirectory()) yield* walk(p);
+    else if (entry.isFile()) yield p;
+  }
+}
 
 exports.default = async function afterPack(context) {
   if (context.electronPlatformName !== 'darwin') return;
   const appPath = path.join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`);
-  // Plain ad-hoc signature — satisfies the arm64 "must be signed" rule.
-  // Do NOT pass --options runtime: hardened-runtime enforcement on an
-  // ad-hoc-signed Electron app kills it at launch (no notarized
-  // entitlements to satisfy the JIT/unsigned-memory restrictions).
-  execFileSync('codesign', ['--force', '--deep', '--sign', '-', appPath], { stdio: 'inherit' });
+  // Deepest-first so nested bundles/frameworks are sealed before the outer bundle
+  const targets = [...walk(appPath)].filter(isMachO).sort((a, b) => b.length - a.length);
+  for (const bin of targets) {
+    execFileSync('codesign', ['--force', '--sign', '-', bin], { stdio: 'inherit' });
+  }
+  execFileSync('codesign', ['--force', '--sign', '-', appPath], { stdio: 'inherit' });
   execFileSync('codesign', ['--verify', '--deep', '--strict', appPath], { stdio: 'inherit' });
 };
