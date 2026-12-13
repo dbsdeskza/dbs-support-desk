@@ -28,10 +28,29 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: gh release download build-assets --pattern "*.dmg" --dir tools/dbs-utilities --clobber
 
-      # Builds dmg + zip (x64 + arm64) + latest-mac.yml and publishes the
-      # assets onto the existing v{version} release via the github provider.
-      - name: Build macOS app (unsigned) + publish
+      # Builds dmg + zip (x64 + arm64) + latest-mac.yml. electron-builder's
+      # own publish refuses to touch releases older than 2h, so upload
+      # explicitly with gh (clobber = safe re-runs on the same version).
+      - name: Build macOS app (unsigned)
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: npx electron-builder --mac --publish never
+
+      - name: Publish mac assets to the version release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-        run: npx electron-builder --mac --publish always
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          TAG="v$VERSION"
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "DBS Support Desk $VERSION" --notes "macOS assets"
+          gh release upload "$TAG" dist/*.dmg dist/*.zip dist/*.blockmap dist/latest-mac.yml --clobber
+
+      - name: Upload mac artifacts (backup copy)
+        uses: actions/upload-artifact@v4
+        with:
+          name: dbs-support-desk-mac
+          path: |
+            dist/*.dmg
+            dist/*.zip
+            dist/latest-mac.yml
+            dist/*.blockmap
