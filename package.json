@@ -18,6 +18,7 @@
   "build": {
     "appId": "com.dbs.supportdesk",
     "productName": "DBS Support Desk",
+    "afterPack": "scripts/ad-hoc-sign.js",
     "directories": {
       "output": "dist",
       "buildResources": "assets"
