@@ -170,7 +170,7 @@ document.addEventListener('DOMContentLoaded', () => {
             modal.innerHTML = `
                 <div style="background:#fff;padding:24px 32px;border-radius:10px;box-shadow:0 2px 12px rgba(0,0,0,0.15);min-width:300px;max-width:400px;text-align:center;">
                     <div style="font-size:1.2em;margin-bottom:8px;">Remote Support</div>
-                    <p style="margin-bottom:12px;">Would you like to open a remote support session? Your support ID and password will be included in the ticket.</p>
+                    <p style="margin-bottom:12px;">Include remote access in this ticket? Your support ID and password will be emailed to support. The password does not expire automatically. Choose No to submit without sharing access.</p>
                     <div style="background:#fff3cd;border:1px solid #ffc107;border-radius:6px;padding:10px;margin-bottom:16px;text-align:left;font-size:0.85em;color:#856404;">
                         <strong>⚠️ Please note:</strong> By opening a remote support session, a DBS Technology support agent will be able to see and control your screen. Please close any confidential or sensitive documents, emails, or applications before proceeding.
                     </div>
@@ -252,8 +252,11 @@ document.addEventListener('DOMContentLoaded', () => {
                 throw new Error('Please enter a valid email address');
             }
 
-            // Gather system info first
-            const systemInfo = await ipcRenderer.invoke('get-system-info');
+            // Enrolled devices already supply diagnostics to EduDesk. Keep
+            // the full snapshot for standalone customers without monitoring.
+            const context = ipcRenderer.invoke('ticket-device-context')
+                .then(info => info || ipcRenderer.invoke('get-system-info'))
+                .catch(() => null);
 
             // Hide the sending modal and show remote support prompt
             hideSendingModal();
@@ -301,11 +304,9 @@ document.addEventListener('DOMContentLoaded', () => {
                 email: emailInput.value.trim(),
                 phone: phoneInput.value.trim() || 'Not Provided',
                 description: descriptionInput.value.trim(),
-                systemInfo: systemInfo,
+                systemInfo: await context,
                 remoteSupport: remoteSupportData
             };
-
-            console.log('Ticket Submission Data:', ticketData);
 
             // Send ticket via IPC
             const result = await ipcRenderer.invoke('send-ticket', ticketData);
@@ -483,7 +484,7 @@ remoteSupportBtn.addEventListener('click', async () => {
 // Function to update system performance metrics
 async function updateSystemPerformanceMetrics() {
     try {
-        const systemInfo = await ipcRenderer.invoke('get-system-info');
+        const systemInfo = await ipcRenderer.invoke('widget-metrics');
         
         // Disk Space
         const diskUsage = systemInfo.disks && systemInfo.disks[0] || { total: 1, used: 0, usagePercent: 0 };
@@ -1242,10 +1243,46 @@ function renderAgentLink(status) {
 
 async function refreshAgentLink() {
     try {
-        renderAgentLink(await ipcRenderer.invoke('agent-get-status'));
+        const status = await ipcRenderer.invoke('agent-get-status');
+        renderAgentLink(status);
+        renderSupportMode(status);
     } catch (e) {
         console.error('agent status:', e);
     }
 }
 
-document.addEventListener('DOMContentLoaded', refreshAgentLink);
+function renderSupportMode(status) {
+    document.getElementById('support-preferences').hidden = !status.enrolled;
+    const select = document.getElementById('support-mode');
+    if (document.activeElement !== select) select.value = status.supportMode;
+    document.getElementById('support-readiness').textContent = status.ready ? '(client running)' : '(standby)';
+    document.getElementById('support-mode-note').textContent = status.supportMode === 'paused'
+        ? 'Automatic launches paused. Open Remote Support yourself when you want help.'
+        : status.supportMode === 'ready'
+            ? 'Opens at sign-in and reopens if closed. Choose On Demand to stop automatic launches.'
+            : 'Opens when support requests it. Check the requester before accepting.';
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+    refreshAgentLink();
+    const select = document.getElementById('support-mode');
+    ipcRenderer.on('show-support-settings', async () => {
+        await refreshAgentLink();
+        const target = document.getElementById('support-preferences').hidden
+            ? document.getElementById('agent-link-toggle') : select;
+        target?.scrollIntoView({ block: 'center' });
+        target?.focus();
+    });
+    select.addEventListener('change', async () => {
+        select.disabled = true;
+        try {
+            await ipcRenderer.invoke('agent-support-mode', select.value);
+        } finally {
+            select.disabled = false;
+            await refreshAgentLink();
+        }
+    });
+    setInterval(async () => {
+        if (!document.hidden) renderSupportMode(await ipcRenderer.invoke('agent-get-status'));
+    }, 15000);
+});

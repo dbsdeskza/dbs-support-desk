@@ -418,6 +418,15 @@
                     </button>
                     <div id="remote-support-status" class="mt-2 text-center" style="margin-bottom: 0;"></div>
                     <div id="agent-link-area" class="mt-1 text-center" style="font-size: 12px;"></div>
+                    <div id="support-preferences" hidden class="mt-2">
+                        <label for="support-mode" class="small mb-1">Remote support <span id="support-readiness" class="text-muted"></span></label>
+                        <select class="form-select form-select-sm" id="support-mode">
+                            <option value="ready">Always Ready</option>
+                            <option value="on-demand" selected>On Demand</option>
+                            <option value="paused">Pause automatic launches</option>
+                        </select>
+                        <small class="d-block text-muted mt-1" id="support-mode-note" role="status"></small>
+                    </div>
                 </div>
             </div>
         </div>

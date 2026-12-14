@@ -21,20 +21,30 @@ const path = require('path');
 const si = require('systeminformation');
 const log = require('electron-log');
 const { version: APP_VERSION } = require('./package.json');
+const PerformanceWindow = require('./performance-window');
 
 const API_BASE = 'https://europe-west1-inscape-rollout.cloudfunctions.net';
 const HEARTBEAT_MS = 30 * 60 * 1000;
 const POLL_MS = 60 * 1000;        // fast channel for staff commands (wake QS etc.)
+const READY_POLL_MS = 15 * POLL_MS;
+const SAMPLE_MS = 30000;
 const FIRST_BEAT_DELAY_MS = 15 * 1000;
 
 let getRemoteId = null;          // injected by main.js (RustDesk ID lookup)
 let isRemoteRunning = null;      // injected: () => Promise<bool> — QS up?
 let launchRemote = null;         // injected: () => Promise — start the QS
+let confirmReady;
+let onReadiness = () => {};
 let heartbeatTimer = null;
 let pollTimer = null;
+let sampleTimer, wakeTimer, monitoring, inventorySent, lastPoll, lastStatus, pendingStart;
+let polling = false, sampling = false, beating = false, beatAgain = false;
+let mode = 'on-demand';
 const state = { lastSeen: null, lastError: null };
+let ticketIdentity, retryAt = 0, failures = 0;
 
 const deviceFile = () => path.join(app.getPath('userData'), 'edudesk-device.json');
+const summaryFile = () => path.join(app.getPath('userData'), 'edudesk-performance.json');
 const loadDevice = () => {
   try { return JSON.parse(fs.readFileSync(deviceFile(), 'utf8')); } catch { return null; }
 };
@@ -138,12 +148,12 @@ async function collectInstalledSoftware() {
 }
 
 // Security posture — AV / firewall / pending reboot / update age / critical
-// events. Cached 6h: posture doesn't shift minute-to-minute and the PowerShell
+// events. Cached 1h: posture doesn't shift minute-to-minute and the PowerShell
 // probes aren't free. Older agents simply omit `health` → server treats as
 // "unknown" (never a failing check).
 let secCache = { at: 0, val: null };
 async function collectSecurityPosture() {
-  if (Date.now() - secCache.at < 6 * 3600e3) return secCache.val;
+  if (Date.now() - secCache.at < 3600e3) return secCache.val;
   const val = {};
   try {
     const { exec } = require('child_process');
@@ -289,11 +299,20 @@ async function collectDiskEncryption() {
 async function heartbeat() {
   const dev = loadDevice();
   if (!dev) return;
+  if (beating) { beatAgain = true; return; }
+  beating = true;
   try {
     const snap = await collectSnapshot();
+    if (loadDevice()?.deviceId !== dev.deviceId) return;
+    ticketIdentity = { system: { serial: snap.serialNumber }, platform: snap.osVersion };
     const installedSoftware = await collectInstalledSoftware();
     const diskEncrypted = await collectDiskEncryption();
     const health = await collectSecurityPosture();
+    if (loadDevice()?.deviceId !== dev.deviceId) return;
+    const inventory = installedSoftware ? JSON.stringify(installedSoftware) : null;
+    const includeInventory = inventory && (inventory !== inventorySent?.value || Date.now() - inventorySent.at >= 86400000);
+    const performanceDays = monitoring.snapshot();
+    if (monitoring.pressure !== undefined) snap.metrics.sustainedMemory = monitoring.pressure;
     const res = await postJson('deviceHeartbeat', {
       deviceId: dev.deviceId, deviceKey: dev.deviceKey,
       hostname: snap.hostname, localIp: snap.localIp,
@@ -302,10 +321,13 @@ async function heartbeat() {
       metrics: snap.metrics,
       osVersion: snap.osVersion || undefined,
       diskEncrypted: diskEncrypted || undefined,
-      installedSoftware: installedSoftware || undefined,
+      installedSoftware: includeInventory ? installedSoftware : undefined,
+      performanceDays,
       health: (health && Object.keys(health).length) ? health : undefined,
       disks: (snap.disks && snap.disks.length) ? snap.disks : undefined
     });
+    if (loadDevice()?.deviceId !== dev.deviceId) return;
+    if (includeInventory) inventorySent = { value: inventory, at: Date.now() };
     state.lastSeen = res.serverTime || new Date().toISOString();
     state.lastError = null;
     log.info(`[agent] heartbeat ok (${dev.deviceId})`);
@@ -313,58 +335,148 @@ async function heartbeat() {
     state.lastError = err.message;
     log.warn(`[agent] heartbeat failed: ${err.message}`);
     // 401/403/404 => key bad, revoked, or device deleted -> drop local enrolment
-    if (/invalid device key|device revoked|unknown device/i.test(err.message)) {
+    if (loadDevice()?.deviceId === dev.deviceId && /invalid device key|device revoked|unknown device/i.test(err.message)) {
       log.warn('[agent] enrolment invalidated server-side — unlinking locally');
       stopLoop();
       clearDevice();
     }
+  } finally {
+    beating = false;
+    if (beatAgain) { beatAgain = false; if (loadDevice()) heartbeat(); }
   }
+}
+
+async function sample() {
+  if (sampling || !monitoring) return;
+  sampling = true;
+  const performance = monitoring;
+  try {
+    const [memory, cpu] = await Promise.all([si.mem(), si.currentLoad()]);
+    if (performance !== monitoring) return;
+    const changed = performance.sample(100 * memory.active / memory.total, cpu.currentLoad);
+    if (changed) heartbeat();
+    const performanceDays = performance.snapshot();
+    if (changed || performanceDays.at(-1)?.samples % 10 === 0) {
+      const dev = loadDevice();
+      if (dev) fs.writeFileSync(summaryFile(), JSON.stringify({ deviceId: dev.deviceId, performanceDays }));
+    }
+  } catch (e) { log.warn('[agent] sample:', e.message); }
+  finally { sampling = false; }
+}
+
+function setMode(value) {
+  const dev = loadDevice();
+  if (!dev || !['ready', 'on-demand', 'paused'].includes(value)) return false;
+  saveDevice({ ...dev, supportMode: value });
+  mode = value;
+  onReadiness(mode, lastStatus);
+  pendingStart = value === 'ready';
+  lastPoll = 0;
+  return true;
 }
 
 // Fast command channel — staff-triggered actions (currently: wake the QS).
 // Commands are consumed server-side, so each fires exactly once.
 async function poll() {
   const dev = loadDevice();
-  if (!dev) return;
+  if (!dev || !dev.supportMode || polling) return;
+  polling = true;
   try {
     // Also reports QS running-state so EduDesk's remote-readiness flag stays
     // fresh (heartbeat only runs every 30min — too stale for Connect UX).
     const remoteUp = isRemoteRunning ? await isRemoteRunning().catch(() => null) : null;
+    if (loadDevice()?.deviceId !== dev.deviceId) return;
+    // In Always Ready a closed client is a gap to heal, not a deliberate
+    // opt-out — customers opt out via the mode selector, not by closing a
+    // window they were told to leave open. Queue a relaunch so the next
+    // pass through this poll brings it back.
+    if (mode === 'ready' && remoteUp === false) pendingStart = true;
+    onReadiness(mode, remoteUp);
+    if (Date.now() < retryAt) return;
+    const interval = remoteUp || mode === 'paused' ? READY_POLL_MS : POLL_MS;
+    if (lastStatus === remoteUp && Date.now() - lastPoll < interval - 1000) return;
+    const requestedMode = mode;
+    const started = Date.now();
     const res = await postJson('devicePoll', {
       deviceId: dev.deviceId, deviceKey: dev.deviceKey,
-      rustdeskUp: remoteUp
+      rustdeskUp: remoteUp, wakePaused: mode === 'paused'
     });
+    if (loadDevice()?.deviceId !== dev.deviceId || requestedMode !== mode) return;
+    retryAt = failures = 0;
+    lastPoll = started;
+    lastStatus = remoteUp;
+    if (mode === 'paused' || remoteUp !== false) {
+      if (remoteUp) pendingStart = false;
+      return;
+    }
     const commands = Array.isArray(res.commands) ? res.commands : [];
-    for (const cmd of commands) {
-      if (cmd.type === 'launchRemote') {
-        log.info('[agent] launchRemote command received — starting remote support');
-        if (launchRemote) {
-          try { await launchRemote(); } catch (e) { log.warn(`[agent] remote launch failed: ${e.message}`); }
-        }
-        // Give the QS time to register online, then push a fresh heartbeat
-        // so EduDesk sees rustdeskUp + the current remote ID.
-        setTimeout(() => { if (loadDevice()) heartbeat(); }, 12000);
+    if (pendingStart || commands.some(cmd => cmd.type === 'launchRemote')) {
+      pendingStart = false;
+      if (launchRemote) {
+        try { await launchRemote(); } catch (e) { log.warn(`[agent] remote launch failed: ${e.message}`); }
       }
+      clearTimeout(wakeTimer);
+      wakeTimer = setTimeout(() => {
+        if (loadDevice()?.deviceId === dev.deviceId) { heartbeat(); poll(); }
+      }, 12000);
     }
   } catch (err) {
-    if (/invalid device key|device revoked|unknown device/i.test(err.message)) {
+    if (loadDevice()?.deviceId === dev.deviceId && /invalid device key|device revoked|unknown device/i.test(err.message)) {
       log.warn('[agent] enrolment invalidated server-side — unlinking locally');
       stopLoop();
       clearDevice();
     }
-    // transient poll errors are silent — heartbeat carries lastError
-  }
+    retryAt = Date.now() + Math.min(READY_POLL_MS, POLL_MS * 2 ** Math.min(failures++, 4));
+  } finally { polling = false; }
 }
 
 function startLoop() {
   stopLoop();
+  const dev = loadDevice();
+  if (!dev) return;
+  monitoring = new PerformanceWindow();
+  try {
+    const saved = JSON.parse(fs.readFileSync(summaryFile(), 'utf8'));
+    if (saved.deviceId === dev.deviceId) monitoring = new PerformanceWindow(saved.performanceDays);
+  } catch { /* missing or incomplete local sample cache */ }
+  mode = dev.supportMode || 'on-demand';
+  pendingStart = mode === 'ready';
+  lastPoll = 0;
+  lastStatus = null;
+  onReadiness(dev.supportMode, null);
+  inventorySent = null;
+  retryAt = failures = 0;
+  sampleTimer = setInterval(sample, SAMPLE_MS);
+  sample();
   heartbeatTimer = setInterval(heartbeat, HEARTBEAT_MS);
-  pollTimer = setInterval(poll, POLL_MS);
+  pollTimer = setInterval(poll, SAMPLE_MS);
   heartbeat();   // beat now, not in 30min
-  poll();
+  if (dev.supportMode) poll();
+  else offerReady(dev.deviceId);
+}
+
+// Ask once for new and upgraded enrollments. Never overwrite a choice
+// made in the widget while the prompt is open.
+async function offerReady(deviceId) {
+  let accepted = false;
+  try {
+    accepted = await confirmReady(true);
+  } catch (e) {
+    log.warn('[agent] readiness prompt unavailable:', e.message);
+  }
+  const current = loadDevice();
+  if (current?.deviceId !== deviceId || current.supportMode) return;
+  setMode(accepted ? 'ready' : 'on-demand');
+  await poll();
 }
 
 function stopLoop() {
+  onReadiness(null, null);
+  clearTimeout(wakeTimer);
+  clearInterval(sampleTimer);
+  monitoring = null;
+  ticketIdentity = null;
+  state.lastSeen = state.lastError = null;
   if (heartbeatTimer) { clearInterval(heartbeatTimer); heartbeatTimer = null; }
   if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
 }
@@ -397,24 +509,45 @@ function init(opts) {
   getRemoteId = opts && opts.getRemoteId;
   isRemoteRunning = opts && opts.isRemoteRunning;
   launchRemote = opts && opts.launchRemote;
+  confirmReady = opts.confirmReady;
+  onReadiness = opts.onReadiness || onReadiness;
 
+  ipcMain.handle('ticket-device-context', () => {
+    if (!loadDevice()) return null;
+    return {
+      ...ticketIdentity, hostname: os.hostname(), username: os.userInfo().username,
+      monitored: true, lastHeartbeat: state.lastSeen
+    };
+  });
   ipcMain.handle('agent-get-status', () => {
     const dev = loadDevice();
     return {
       enrolled: !!dev, hostname: os.hostname(),
+      supportMode: dev?.supportMode || 'on-demand', ready: lastStatus === true,
       tenantId: dev ? dev.tenantId : null,
       linkedToAsset: !!(dev && dev.assetId),
       lastSeen: state.lastSeen, lastError: state.lastError
     };
+  });
+  ipcMain.handle('agent-support-mode', async (_event, value) => {
+    if (value === 'ready' && !await confirmReady(false)) return false;
+    if (!setMode(value)) return false;
+    retryAt = 0;
+    await poll();
+    return true;
   });
   ipcMain.handle('agent-enroll', (_e, code) => enroll(code));
   ipcMain.handle('agent-unlink', () => { stopLoop(); clearDevice(); return { success: true }; });
 
   // Resume an existing enrolment (device.json persisted across restarts)
   if (loadDevice()) {
-    setTimeout(() => { if (loadDevice()) startLoop(); }, FIRST_BEAT_DELAY_MS);
+    setTimeout(() => { if (!heartbeatTimer && loadDevice()) startLoop(); }, FIRST_BEAT_DELAY_MS);
     log.info('[agent] existing enrolment found — heartbeat scheduled');
   }
 }
 
-module.exports = { init };
+function hasSupportPreference() {
+  return ['ready', 'paused', 'on-demand'].includes(loadDevice()?.supportMode);
+}
+
+module.exports = { init, hasSupportPreference };

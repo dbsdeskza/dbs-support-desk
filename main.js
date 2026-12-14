@@ -14,6 +14,7 @@ const { shell } = require('electron');
 const https = require('https');
 const { systemPreferences } = require('electron');
 const { nativeImage } = require('electron');
+const deviceAgent = require('./agent');
 
 // Import package.json to get version
 const { version } = require('./package.json');
@@ -647,6 +648,17 @@ async function performSecurityScan() {
 }
 
 // Enhanced system information retrieval
+// The widget gauges don't need an Office, network, graphics or AV inventory.
+ipcMain.handle('widget-metrics', async () => {
+  const [memory, cpu, disks] = await Promise.all([si.mem(), si.currentLoad(), si.fsSize()]);
+  const disk = disks.find(d => d.mount === '/' || /^c:/i.test(d.mount)) || disks[0];
+  return {
+    memory: { used: memory.active, total: memory.total },
+    cpu: { currentLoad: cpu.currentLoad },
+    disks: disk ? [{ total: disk.size, used: disk.used, usagePercent: disk.use }] : []
+  };
+});
+
 ipcMain.handle('get-system-info', async () => {
   try {
     const { execSync } = require('child_process');
@@ -1145,6 +1157,10 @@ ipcMain.handle('send-ticket', async (event, ticketData) => {
             }
             
             // Add system information at the top
+            if (systemInfo.monitored) {
+                html += row('Monitoring', 'EduDesk device - check its current health in Device Monitors');
+                if (systemInfo.lastHeartbeat) html += row('Last agent report', systemInfo.lastHeartbeat);
+            }
             if (systemInfo.system) {
                 html += row('System Manufacturer', systemInfo.system.manufacturer || 'N/A');
                 html += row('System Model', systemInfo.system.model || 'N/A');
@@ -1348,7 +1364,7 @@ ipcMain.handle('send-ticket', async (event, ticketData) => {
           replyTo: ticketData.email
         };
 
-        console.log('Preparing to send ticket email:', mailOptions);
+        console.log('Preparing to send ticket email');
         const info = await transporter.sendMail(mailOptions);
 
         console.log('Ticket email sent:', info.messageId);
@@ -1745,7 +1761,6 @@ async function launchRemoteSupportApp(password) {
       // If 'generate' was passed, generate a random password
       if (password === 'generate') {
         password = generateRemoteSupportPassword();
-        console.log('Generated password:', password);
       }
 
       // Resolve the launch target for the current platform
@@ -1864,7 +1879,7 @@ function setupRemoteSupportHandler() {
 /**
  * Create the application window
  */
-function createWindow() {
+function createWindow(startInTray = false) {
   // Get the primary display dimensions
   const { width, height } = screen.getPrimaryDisplay().workAreaSize;
   
@@ -1883,7 +1898,7 @@ function createWindow() {
     y: height - windowHeight - margin, // Position near bottom
     minWidth: 380,
     minHeight: 700, // Minimum height for smaller screens
-    show: true, // Changed from false to true to show window on startup
+    show: !startInTray,
     title: `DBS Support Desk v${version}`,
     webPreferences: {
       nodeIntegration: true,
@@ -1935,17 +1950,19 @@ function createWindow() {
 
   // Handle window close event (minimize to tray instead of quitting)
   mainWindow.on('close', (event) => {
-    if (!isAppQuitting) {
+    if (!isAppQuitting && tray && !tray.isDestroyed()) {
       console.log('Window close prevented, minimizing to tray');
       event.preventDefault();
       mainWindow.hide();
       return false;
     }
+    if (!isAppQuitting && !tray) app.quit();
     return true;
   });
   
   // Handle minimize event
   mainWindow.on('minimize', (event) => {
+    if (!tray || tray.isDestroyed()) return;
     console.log('Window minimize event');
     event.preventDefault();
     mainWindow.hide();
@@ -2564,6 +2581,22 @@ process.on('uncaughtException', (error) => {
   }
 });
 
+function showSupportDesk() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+}
+
+function updateTrayReadiness(mode, running) {
+  if (!tray || tray.isDestroyed()) return;
+  const status = !mode ? 'Open Support Desk to check setup'
+    : mode === 'paused' ? 'Automatic launches paused'
+    : running ? 'Remote Support client running'
+    : mode === 'ready' ? 'Always Ready - waiting for client' : 'Remote Support on demand';
+  tray.setToolTip(`DBS Support Desk v${app.getVersion()}\n${status}`);
+}
+
 // Create and configure the system tray icon and context menu
 function createSystemTray() {
   // Clean up existing tray if it exists
@@ -2601,8 +2634,8 @@ function createSystemTray() {
       }
     } catch (error) {
       console.error('Failed to load tray icon:', error);
-      // Fallback to a blank icon if the file can't be loaded
-      trayIcon = nativeImage.createEmpty();
+      // A blank icon would leave the user unable to restore a hidden widget.
+      return;
     }
     
     // Create the tray with the icon
@@ -2618,8 +2651,7 @@ function createSystemTray() {
         if (mainWindow.isVisible()) {
           mainWindow.hide();
         } else {
-          mainWindow.show();
-          mainWindow.focus();
+          showSupportDesk();
         }
       }
     });
@@ -2633,11 +2665,13 @@ function createSystemTray() {
       { type: 'separator' },
       {
         label: 'Show DBS Support Desk',
+        click: showSupportDesk
+      },
+      {
+        label: 'Remote Support settings',
         click: () => {
-          if (mainWindow) {
-            mainWindow.show();
-            mainWindow.focus();
-          }
+          showSupportDesk();
+          mainWindow.webContents.send('show-support-settings');
         }
       },
       { type: 'separator' },
@@ -2655,6 +2689,8 @@ function createSystemTray() {
     
   } catch (error) {
     console.error('Failed to create system tray:', error);
+    if (tray && !tray.isDestroyed()) tray.destroy();
+    tray = null;
   }
 }
 
@@ -2813,18 +2849,21 @@ app.whenReady().then(() => {
   // Create the application menu
   createApplicationMenu();
   
-  // Create the window (hidden by default)
-  createWindow();
-  
-  // Create the system tray with the valid icon if available
+  // A manual launch and first-time setup always show a window.
   createSystemTray();
+  const loginLaunch = process.argv.includes('--minimized') ||
+    (PLATFORM_CONFIG.isMac && app.getLoginItemSettings().wasOpenedAtLogin);
+  const startInTray = !!tray && loginLaunch && deviceAgent.hasSupportPreference();
+  createWindow(startInTray);
+  console.log('Support Desk startup:', startInTray ? 'tray' : 'window');
   
   // Set up other handlers
   setupRemoteSupportHandler();
   setupAutoUpdater();
 
   // EduDesk360 device agent (enrolment + heartbeat)
-  require('./agent').init({
+  deviceAgent.init({
+    onReadiness: updateTrayReadiness,
     getRemoteId: async () => {
       try {
         let p;
@@ -2841,22 +2880,28 @@ app.whenReady().then(() => {
       } catch { return null; }
     },
     isRemoteRunning: isRemoteSupportRunning,
-    // Staff can ask this device to wake its QS (EduDesk "Connect" button).
-    // No password is forced — the QS prompt still requires customer approval.
-    launchRemote: () => launchRemoteSupportApp(null)
-  });
-  
-  // Set up auto-start (Windows and macOS)
-  enableAutoStart().then(enabled => {
-    if (!enabled) {
-      console.warn('Could not configure auto-start');
+    // Launch preference is separate from the client's authentication policy.
+    confirmReady: async (firstRun) => {
+      const result = await dialog.showMessageBox(mainWindow, {
+        type: 'question', title: 'Always Ready',
+        message: 'Open Remote Support now and whenever Support Desk starts?',
+        detail: 'This reduces waiting time. Only enable it if your support team has verified that every connection requires you to click Accept. Password access is not disabled by this setting.',
+        buttons: ['Enable Always Ready', firstRun ? 'Use On Demand' : 'Cancel'], defaultId: 1, cancelId: 1
+      });
+      return result.response === 0;
+    },
+    launchRemote: async () => {
+      if (!await isRemoteSupportRunning()) await launchRemoteSupportApp(null);
     }
   });
   
-  // Initial update check after a short delay
-  setTimeout(() => {
-    checkForUpdates();
-  }, 5000);
+  // A development run must not replace the installed widget's login item.
+  if (app.isPackaged) {
+    enableAutoStart().then(enabled => {
+      if (!enabled) console.warn('Could not configure auto-start');
+    });
+    setTimeout(() => checkForUpdates(), 5000);
+  }
   
   console.log('App initialization complete');
 }).catch(error => {
