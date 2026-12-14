@@ -41,6 +41,10 @@ let sampleTimer, wakeTimer, monitoring, inventorySent, lastPoll, lastStatus, pen
 let polling = false, sampling = false, beating = false, beatAgain = false;
 let mode = 'on-demand';
 const state = { lastSeen: null, lastError: null };
+// Service watchlist pushed down via devicePoll config (techs set it per
+// device in EduDesk's check manager). Persisted on the enrolment record so
+// a freshly restarted agent still reports before its first poll lands.
+let watchedServices = [];
 let ticketIdentity, retryAt = 0, failures = 0;
 
 const deviceFile = () => path.join(app.getPath('userData'), 'edudesk-device.json');
@@ -158,6 +162,11 @@ async function collectSecurityPosture() {
   try {
     const { exec } = require('child_process');
     const run = (cmd, opts) => new Promise(res => exec(cmd, { maxBuffer: 4 * 1024 * 1024, windowsHide: true, ...opts }, (e, o) => res(e ? '' : (o || ''))));
+    const svcNames = watchedServices.map(s => String(s).replace(/[^A-Za-z0-9._ -]/g, '').trim()).filter(Boolean).slice(0, 20);
+    const svcProbe = svcNames.length
+      ? "$r.svcs=@(" + svcNames.map(n => `'${n.replace(/'/g, "''")}'`).join(',') +
+        " | ForEach-Object { $s=Get-Service -Name $_ -ErrorAction SilentlyContinue; if($s){@{n=$s.Name;st=$s.Status.ToString()}} else {@{n=$_;st='notfound'}} });"
+      : '';
     if (process.platform === 'win32') {
       const ps = 'powershell -NoProfile -ExecutionPolicy Bypass -Command "';
       const out = await run(ps +
@@ -179,6 +188,10 @@ async function collectSecurityPosture() {
         "$r.kfm=[bool]$kfm;" +
         "$ush=Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders' -ErrorAction SilentlyContinue;" +
         "$r.redir=($ush -and (@($ush.PSObject.Properties | Where-Object { $_.Value -is [string] -and $_.Value -like '\\\\*' }).Count -gt 0));" +
+        // Watched services (per-device list pushed via devicePoll config).
+        // Names are sanitized to [A-Za-z0-9._ -] before embedding; each is
+        // reported as running / stopped-or-other / notfound.
+        svcProbe +
         "$r | ConvertTo-Json -Compress -Depth 3" + '"', { timeout: 60000 });
       const j = out ? JSON.parse(out) : null;
       if (j) {
@@ -194,6 +207,9 @@ async function collectSecurityPosture() {
         if (Number.isFinite(+j.critEv)) val.criticalEvents24h = +j.critEv;
         if (j.kfm === true) val.knownFolderMove = true;
         if (j.redir === true) val.folderRedirection = true;
+        if (Array.isArray(j.svcs)) val.services = j.svcs
+          .filter(s => s && s.n)
+          .map(s => ({ name: String(s.n), state: String(s.st || '').toLowerCase() || 'unknown' }));
       }
     } else if (process.platform === 'darwin') {
       const fw = await run('defaults read /Library/Preferences/com.apple.alf globalstate 2>/dev/null');
@@ -281,7 +297,28 @@ async function collectSecurityPosture() {
           if (!isNaN(d)) val.lastBackup = d.toISOString();
         }
       }
+
+      // Watched services on macOS = watched processes/daemons — pgrep on the
+      // configured name (e.g. 'postgres', 'smbd'). Same health.services shape.
+      if (svcNames.length) {
+        val.services = [];
+        for (const n of svcNames) {
+          const pg = await run(`pgrep -fl ${JSON.stringify(n)} 2>/dev/null`);
+          val.services.push({ name: n, state: pg.trim() ? 'running' : 'notfound' });
+        }
+      }
     }
+
+    // SMART drive health — si.diskLayout() exposes smartStatus via WMI
+    // (MSStorageDriver_FailurePredictStatus) on Windows and smartmontools on
+    // other platforms. Absent/Unknown statuses simply don't feed the check.
+    try {
+      const layout = await si.diskLayout().catch(() => null);
+      const smart = (Array.isArray(layout) ? layout : [])
+        .filter(d => d && d.smartStatus && !/unknown|n\/a|not supp/i.test(String(d.smartStatus)))
+        .map(d => ({ name: d.name || d.device || 'drive', type: d.type || '', smartStatus: String(d.smartStatus) }));
+      if (smart.length) val.diskSmart = smart;
+    } catch (e) {}
   } catch (e) { log.warn('[agent] security posture:', e.message); }
   secCache = { at: Date.now(), val };
   return val;
@@ -309,6 +346,9 @@ async function collectDiskEncryption() {
 async function heartbeat() {
   const dev = loadDevice();
   if (!dev) return;
+  if (!watchedServices.length && Array.isArray(dev.watchedServices) && dev.watchedServices.length) {
+    watchedServices = dev.watchedServices;
+  }
   if (beating) { beatAgain = true; return; }
   beating = true;
   try {
@@ -412,6 +452,18 @@ async function poll() {
       rustdeskUp: remoteUp, wakePaused: mode === 'paused'
     });
     if (loadDevice()?.deviceId !== dev.deviceId || requestedMode !== mode) return;
+    // Per-device config pushed on the poll channel — currently the service
+    // watchlist techs edit in EduDesk's check manager. Persisted with the
+    // enrolment so a restarted agent reports it from the first heartbeat.
+    if (res.config && Array.isArray(res.config.watchedServices)) {
+      const w = res.config.watchedServices.slice(0, 20).map(String);
+      if (JSON.stringify(w) !== JSON.stringify(watchedServices)) {
+        watchedServices = w;
+        secCache.at = 0;   // services feed the health payload — refresh now
+        const cur = loadDevice();
+        if (cur) saveDevice({ ...cur, watchedServices: w });
+      }
+    }
     retryAt = failures = 0;
     lastPoll = started;
     lastStatus = remoteUp;
