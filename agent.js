@@ -171,6 +171,14 @@ async function collectSecurityPosture() {
         "$u=Get-CimInstance Win32_QuickFixEngineering -ErrorAction SilentlyContinue | Sort-Object InstalledOn -Descending | Select-Object -First 1;" +
         " if($u -and $u.InstalledOn){$r.lastUpdate=$u.InstalledOn.ToString('yyyy-MM-dd')};" +
         "$r.critEv=(Get-WinEvent -FilterHashtable @{LogName='System';Level=1;StartTime=(Get-Date).AddDays(-1)} -ErrorAction SilentlyContinue | Measure-Object).Count;" +
+        // Backup coverage: OneDrive Known Folder Move (KfmFoldersProtectedNow
+        // bitmask on any OD account) + GPO/OneDrive folder redirection of the
+        // user's shell folders to a UNC path. Installed OneDrive alone proves
+        // nothing — only these flags mean folders are actually protected.
+        "$kfm=(Get-ItemProperty 'HKCU:\\Software\\Microsoft\\OneDrive\\Accounts\\*' -ErrorAction SilentlyContinue | ForEach-Object { $_.KfmFoldersProtectedNow } | Measure-Object -Maximum).Maximum;" +
+        "$r.kfm=[bool]$kfm;" +
+        "$ush=Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders' -ErrorAction SilentlyContinue;" +
+        "$r.redir=($ush -and (@($ush.PSObject.Properties | Where-Object { $_.Value -is [string] -and $_.Value -like '\\\\*' }).Count -gt 0));" +
         "$r | ConvertTo-Json -Compress -Depth 3" + '"', { timeout: 60000 });
       const j = out ? JSON.parse(out) : null;
       if (j) {
@@ -184,6 +192,8 @@ async function collectSecurityPosture() {
         val.pendingReboot = !!String(j.reboot || '').trim();
         if (j.lastUpdate) val.lastUpdateInstalled = String(j.lastUpdate);
         if (Number.isFinite(+j.critEv)) val.criticalEvents24h = +j.critEv;
+        if (j.kfm === true) val.knownFolderMove = true;
+        if (j.redir === true) val.folderRedirection = true;
       }
     } else if (process.platform === 'darwin') {
       const fw = await run('defaults read /Library/Preferences/com.apple.alf globalstate 2>/dev/null');
