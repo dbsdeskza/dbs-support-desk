@@ -130,6 +130,41 @@ function readJson(run, executable, args) {
   return JSON.parse(run(executable, args, true));
 }
 
+function ensureRemoteTag(run, version, sha) {
+  const ref = `refs/tags/v${version}`;
+  let remote = run('git', ['ls-remote', '--tags', 'origin', ref], true);
+  if (!remote) {
+    run('git', ['push', 'origin', `${sha}:${ref}`]);
+    remote = run('git', ['ls-remote', '--tags', 'origin', ref], true);
+  }
+  if (!remote || remote.split(/\s+/)[0] !== sha) {
+    throw new Error('Release tag does not point to this commit; draft was not published');
+  }
+}
+
+async function prepareDraftTag(run, ask, version, sha) {
+  const tag = `v${version}`;
+  const args = ['release', 'view', tag, '--repo', REPO, '--json', 'tagName,isDraft,isPrerelease,targetCommitish'];
+  const draft = readJson(run, 'gh', args);
+  if (draft.tagName !== tag || !draft.isDraft || draft.isPrerelease) {
+    throw new Error('Resume requires the correct unpublished, non-prerelease draft');
+  }
+  const ref = `refs/tags/${tag}`;
+  const remote = run('git', ['ls-remote', '--tags', 'origin', ref], true);
+  if (!remote && draft.targetCommitish !== sha) {
+    console.log(`Draft ${tag} targets ${draft.targetCommitish}, but the release commit is ${sha}.`);
+    if ((await ask('Update the draft target to this commit? (y/N): ')).toLowerCase() !== 'y') {
+      throw new Error('Draft target was not changed');
+    }
+    run('gh', ['release', 'edit', tag, '--repo', REPO, '--target', sha]);
+    const updated = readJson(run, 'gh', args);
+    if (updated.tagName !== tag || !updated.isDraft || updated.isPrerelease || updated.targetCommitish !== sha) {
+      throw new Error('Could not verify the draft target');
+    }
+  }
+  ensureRemoteTag(run, version, sha);
+}
+
 async function buildAndPublish({ root, run, ask, version, sha, sleep }) {
   const tag = `v${version}`;
   const releaseArgs = ['release', 'view', tag, '--repo', REPO, '--json', 'tagName,isDraft,isPrerelease,assets'];
@@ -254,16 +289,33 @@ async function main() {
       run('git', ['commit', '-m', `Release v${version} - ${notes}`, '-m', 'Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>']);
       run('git', ['push', 'origin', 'main']);
       const sha = run('git', ['rev-parse', 'HEAD'], true);
-      run('gh', ['release', 'create', `v${version}`, '--repo', REPO, '--target', sha, '--draft',
+      ensureRemoteTag(run, version, sha);
+      run('gh', ['release', 'create', `v${version}`, '--repo', REPO, '--verify-tag', '--target', sha, '--draft',
         '--title', `DBS Support Desk ${version}`, '--notes', notes]);
     } else {
       if (compareVersions(version, latestVersion) <= 0) throw new Error('Draft version is not newer than the latest published release');
+      const draft = readJson(run, 'gh', ['release', 'view', `v${version}`, '--repo', REPO,
+        '--json', 'tagName,isDraft,isPrerelease']);
+      if (draft.tagName !== `v${version}` || !draft.isDraft || draft.isPrerelease) {
+        throw new Error('Resume requires the correct unpublished, non-prerelease draft');
+      }
+      const changes = run('git', ['status', '--short', '--untracked-files=all'], true);
+      if (changes) {
+        if (run('git', ['ls-remote', '--tags', 'origin', `refs/tags/v${version}`], true)) {
+          throw new Error('The draft tag already exists; uncommitted changes cannot be added to that version');
+        }
+        console.log('\nChanges to include in the draft:\n' + changes);
+        console.log('Review every file, including untracked files. Do not include secrets.');
+        if ((await ask('Commit and push ALL listed changes before resuming? (y/N): ')).toLowerCase() !== 'y') return;
+        run('git', ['add', '-A']);
+        run('git', ['commit', '-m', `Fix release preparation for v${version}`, '-m', 'Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>']);
+      }
       if (run('git', ['status', '--porcelain', '--untracked-files=all'], true)) throw new Error('Resume requires a clean working tree');
+      run('git', ['push', 'origin', 'main']);
     }
 
     const sha = run('git', ['rev-parse', 'HEAD'], true);
-    const remoteTag = run('git', ['ls-remote', '--tags', 'origin', `refs/tags/v${version}`], true);
-    if (remoteTag.split(/\s+/)[0] !== sha) throw new Error('Release tag does not point to this commit; draft was not published');
+    await prepareDraftTag(run, ask, version, sha);
     await buildAndPublish({ root, run, ask, version, sha, sleep: ms => new Promise(resolve => setTimeout(resolve, ms)) });
   } catch (error) {
     console.error('\n[RELEASE FAILED]', error.message);
@@ -275,4 +327,4 @@ async function main() {
 }
 
 if (require.main === module) main();
-module.exports = { parseVersion, compareVersions, bumpVersion, updateVersions, windowsArtifacts, verifyReleaseAssets, buildAndPublish };
+module.exports = { parseVersion, compareVersions, bumpVersion, updateVersions, windowsArtifacts, verifyReleaseAssets, ensureRemoteTag, prepareDraftTag, buildAndPublish };

@@ -64,12 +64,51 @@ function fakeRunner(root, options = {}) {
   return { run, calls };
 }
 
+function fakeTagRunner(initialTag, initialTarget = 'old-commit') {
+  const calls = [];
+  let remoteTag = initialTag;
+  let target = initialTarget;
+  function run(executable, args) {
+    calls.push([executable, ...args]);
+    if (executable === 'git' && args[0] === 'ls-remote') {
+      return remoteTag ? `${remoteTag}\trefs/tags/${tag}` : '';
+    }
+    if (executable === 'git' && args[0] === 'push') {
+      remoteTag = args[2].split(':')[0];
+      return '';
+    }
+    if (executable === 'gh' && args[0] === 'release' && args[1] === 'view') {
+      return JSON.stringify({ tagName: tag, isDraft: true, isPrerelease: false, targetCommitish: target });
+    }
+    if (executable === 'gh' && args[0] === 'release' && args[1] === 'edit') {
+      target = args[args.indexOf('--target') + 1];
+      return '';
+    }
+    throw new Error('Unexpected command');
+  }
+  return { run, calls };
+}
+
 async function main() {
   assert.strictEqual(release.bumpVersion('2.4.1', 'patch'), version);
   assert.strictEqual(release.bumpVersion('2.4.1', 'minor'), '2.5.0');
   assert.strictEqual(release.bumpVersion('2.4.1', 'major'), '3.0.0');
   assert.throws(() => release.parseVersion('2.04.1'), /stable/);
   assert(release.compareVersions('2.4.10', '2.4.9') > 0);
+
+  const fresh = fakeTagRunner('');
+  release.ensureRemoteTag(fresh.run, version, 'commit');
+  assert(fresh.calls.some(call => call[1] === 'push'));
+  const mismatch = fakeTagRunner('other-commit');
+  assert.throws(() => release.ensureRemoteTag(mismatch.run, version, 'commit'), /does not point/);
+  assert(!mismatch.calls.some(call => call[1] === 'push'));
+  const declined = fakeTagRunner('');
+  await assert.rejects(() => release.prepareDraftTag(declined.run, async () => 'n', version, 'commit'), /not changed/);
+  assert(!declined.calls.some(call => call[1] === 'push' || call[2] === 'edit'));
+  const recovery = fakeTagRunner('');
+  await release.prepareDraftTag(recovery.run, async () => 'y', version, 'commit');
+  assert(recovery.calls.some(call => call[2] === 'edit'));
+  assert(recovery.calls.some(call => call[1] === 'push'));
 
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dbs-support-release-'));
   try {
