@@ -15,7 +15,20 @@
 
 ## Running the Application
 - Development: `npm start`
-- Build: `npm run build`
+- Windows build: `npm run build:win`
+
+## Releasing
+Double-click `release.bat` or run `npm run release` on Windows. The manager
+shows the changes and asks for confirmation before committing them. It builds
+Windows locally and macOS using GitHub Actions, verifies both platforms'
+artifacts, and publishes a draft GitHub release only after confirmation.
+The macOS workflow requires the existing QuickSupport build-assets release
+and uploads only to an already-created version release.
+
+Run the DBS360 release manager separately to deploy its Cloud Functions;
+publish those monitor fixes before users re-enrol devices. If a release stops
+after its draft is created, select the resume option on the same clean commit.
+Git, Node.js, installed dependencies and an authenticated GitHub CLI are required.
 
 ## Features
 - 🤖 TeamViewer Quick Support Download

@@ -1204,7 +1204,18 @@ function renderAgentLink(status) {
             ${status.lastError ? `<div style="color:#dc3545;font-size:10px;">${status.lastError}</div>` : ''}`;
         el.querySelector('#agent-unlink').addEventListener('click', async (e) => {
             e.preventDefault();
-            await ipcRenderer.invoke('agent-unlink');
+            const result = await ipcRenderer.invoke('agent-unlink');
+            if (!result || !result.success) {
+                let message = el.querySelector('#agent-unlink-error');
+                if (!message) {
+                    message = document.createElement('div');
+                    message.id = 'agent-unlink-error';
+                    message.className = 'text-danger small';
+                    el.appendChild(message);
+                }
+                message.textContent = `Unable to unlink: ${(result && result.error) || 'Please try again.'}`;
+                return;
+            }
             refreshAgentLink();
         });
     } else {

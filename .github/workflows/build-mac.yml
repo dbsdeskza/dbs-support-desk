@@ -44,7 +44,7 @@ jobs:
         run: |
           VERSION=$(node -p "require('./package.json').version")
           TAG="v$VERSION"
-          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "DBS Support Desk $VERSION" --notes "macOS assets"
+          gh release view "$TAG" >/dev/null
           gh release upload "$TAG" dist/*.dmg dist/*.zip dist/*.blockmap dist/latest-mac.yml --clobber
 
       - name: Upload mac artifacts (backup copy)

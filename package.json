@@ -1,6 +1,6 @@
 {
   "name": "dbs-support-desk",
-  "version": "2.4.1",
+  "version": "3.0.0",
   "description": "DBS Support Desk Widget",
   "main": "main.js",
   "scripts": {
@@ -13,7 +13,8 @@
     "build:mac": "electron-builder --mac",
     "dist:mac": "electron-builder --mac -p always",
     "build:all": "electron-builder -mwl",
-    "publish": "electron-builder -p always"
+    "publish": "electron-builder -p always",
+    "release": "node scripts/release.js"
   },
   "build": {
     "appId": "com.dbs.supportdesk",
@@ -99,7 +100,7 @@
         "NSCameraUsageDescription": "This app requires camera access for potential video communication during support sessions.",
         "NSDocumentsFolderUsageDescription": "This app needs access to your documents for attaching files to support tickets."
       },
-      "artifactName": "${productName}-${version}-${arch}.${ext}",
+      "artifactName": "DBS-Support-Desk-${version}-${arch}.${ext}",
       "extraResources": [
         {
           "from": "tools/dbs-utilities",

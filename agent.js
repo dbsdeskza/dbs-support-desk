@@ -79,8 +79,8 @@ function postJson(fnName, body) {
 
 async function collectSnapshot() {
   const grab = (p) => Promise.resolve(p).catch(() => null);
-  const [sys, osInfo, nets, users, temp, load, mem, batt, fsSize] = await Promise.all([
-    grab(si.system()), grab(si.osInfo()), grab(si.networkInterfaces()),
+  const [sys, bios, chassis, osInfo, nets, users, temp, load, mem, batt, fsSize] = await Promise.all([
+    grab(si.system()), grab(si.bios()), grab(si.chassis()), grab(si.osInfo()), grab(si.networkInterfaces()),
     grab(si.users()), grab(si.cpuTemperature()), grab(si.currentLoad()),
     grab(si.mem()), grab(si.battery()), grab(si.fsSize())
   ]);
@@ -95,6 +95,9 @@ async function collectSnapshot() {
 
   return {
     serialNumber: sys && sys.serial ? String(sys.serial).trim() : '',
+    biosSerial: bios && bios.serial ? String(bios.serial).trim() : '',
+    chassisSerial: chassis && chassis.serial ? String(chassis.serial).trim() : '',
+    firmwareAssetTag: chassis && chassis.assetTag ? String(chassis.assetTag).trim() : '',
     hostname: os.hostname(),
     platform: process.platform,
     osVersion: osInfo ? `${osInfo.distro} ${osInfo.release}`.trim() : os.release(),
@@ -365,6 +368,7 @@ async function heartbeat() {
     if (monitoring.pressure !== undefined) snap.metrics.sustainedMemory = monitoring.pressure;
     const res = await postJson('deviceHeartbeat', {
       deviceId: dev.deviceId, deviceKey: dev.deviceKey,
+      serialNumber: snap.serialNumber, biosSerial: snap.biosSerial, chassisSerial: snap.chassisSerial, firmwareAssetTag: snap.firmwareAssetTag,
       hostname: snap.hostname, localIp: snap.localIp,
       currentUser: snap.currentUser, appVersion: snap.appVersion,
       rustdeskId: snap.rustdeskId, rustdeskUp: snap.rustdeskUp,
@@ -377,6 +381,12 @@ async function heartbeat() {
       disks: (snap.disks && snap.disks.length) ? snap.disks : undefined
     });
     if (loadDevice()?.deviceId !== dev.deviceId) return;
+    if (Object.prototype.hasOwnProperty.call(res, 'assetId')) {
+      const current = loadDevice();
+      if (current?.deviceId === dev.deviceId && current.assetId !== (res.assetId || null)) {
+        saveDevice({ ...current, assetId: res.assetId || null });
+      }
+    }
     if (includeInventory) inventorySent = { value: inventory, at: Date.now() };
     state.lastSeen = res.serverTime || new Date().toISOString();
     state.lastError = null;
@@ -549,7 +559,7 @@ async function enroll(code) {
   try {
     const snap = await collectSnapshot();
     const res = await postJson('enrollDevice', {
-      code, serialNumber: snap.serialNumber, hostname: snap.hostname,
+      code, serialNumber: snap.serialNumber, biosSerial: snap.biosSerial, chassisSerial: snap.chassisSerial, firmwareAssetTag: snap.firmwareAssetTag, hostname: snap.hostname,
       platform: snap.platform, osVersion: snap.osVersion,
       rustdeskId: snap.rustdeskId, appVersion: snap.appVersion,
       currentUser: snap.currentUser
@@ -599,7 +609,22 @@ function init(opts) {
     return true;
   });
   ipcMain.handle('agent-enroll', (_e, code) => enroll(code));
-  ipcMain.handle('agent-unlink', () => { stopLoop(); clearDevice(); return { success: true }; });
+  ipcMain.handle('agent-unlink', async () => {
+    const dev = loadDevice();
+    if (!dev) return { success: true };
+    try {
+      await postJson('unlinkDeviceAgent', { deviceId: dev.deviceId, deviceKey: dev.deviceKey });
+    } catch (error) {
+      if (!/unknown device|device revoked/i.test(error.message)) {
+        return { success: false, error: error.message };
+      }
+    }
+    if (loadDevice()?.deviceId !== dev.deviceId) return { success: false, error: 'Device link changed; try again.' };
+    stopLoop();
+    clearDevice();
+    if (loadDevice()) return { success: false, error: 'Could not remove the local device link.' };
+    return { success: true };
+  });
 
   // Resume an existing enrolment (device.json persisted across restarts)
   if (loadDevice()) {
