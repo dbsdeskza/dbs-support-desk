@@ -1,6 +1,6 @@
 {
   "name": "dbs-support-desk",
-  "version": "3.0.0",
+  "version": "3.0.1",
   "description": "DBS Support Desk Widget",
   "main": "main.js",
   "scripts": {
@@ -36,6 +36,8 @@
     "afterSign": "scripts/notarize.js",
     "files": [
       "**/*",
+      "!1 - Demo App.bat",
+      "!2 - Real Data.bat",
       "!**/node_modules/*/{CHANGELOG.md,README.md,README,readme.md,readme}",
       "!**/node_modules/.bin",
       "!**/*.{iml,o,hprof,orig,pyc,pyo,rbc,swp,csproj,sln,xproj}",

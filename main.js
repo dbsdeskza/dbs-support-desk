@@ -1899,7 +1899,7 @@ function createWindow(startInTray = false) {
     minWidth: 380,
     minHeight: 700, // Minimum height for smaller screens
     show: !startInTray,
-    title: `DBS Support Desk v${version}`,
+    title: `DBS360 Support v${version}`,
     webPreferences: {
       nodeIntegration: true,
       contextIsolation: false,
@@ -1926,7 +1926,7 @@ function createWindow(startInTray = false) {
   mainWindow.once('ready-to-show', () => {
     console.log('Window is ready');
     // Set the version in the title bar
-    mainWindow.setTitle(`DBS Support Desk v${version}`);
+    mainWindow.setTitle(`DBS360 Support v${version}`);
     
     // Ensure content is properly sized
     mainWindow.webContents.on('did-finish-load', () => {
@@ -2594,7 +2594,7 @@ function updateTrayReadiness(mode, running) {
     : mode === 'paused' ? 'Automatic launches paused'
     : running ? 'Remote Support client running'
     : mode === 'ready' ? 'Always Ready - waiting for client' : 'Remote Support on demand';
-  tray.setToolTip(`DBS Support Desk v${app.getVersion()}\n${status}`);
+  tray.setToolTip(`DBS360 Support v${app.getVersion()}\n${status}`);
 }
 
 // Create and configure the system tray icon and context menu
@@ -2642,7 +2642,7 @@ function createSystemTray() {
     tray = new Tray(trayIcon);
     
     // Set the tooltip
-    tray.setToolTip(`DBS Support Desk v${app.getVersion()}`);
+    tray.setToolTip(`DBS360 Support v${app.getVersion()}`);
     
     // Handle click events
     tray.on('click', () => {
@@ -2659,12 +2659,12 @@ function createSystemTray() {
     // Create and set context menu
     const contextMenu = Menu.buildFromTemplate([
       {
-        label: `DBS Support Desk v${app.getVersion()}`,
+        label: `DBS360 Support v${app.getVersion()}`,
         enabled: false
       },
       { type: 'separator' },
       {
-        label: 'Show DBS Support Desk',
+        label: 'Show DBS360 Support',
         click: showSupportDesk
       },
       {

@@ -1,4 +1,8 @@
-# DBS Support Desk Desktop Widget
+# DBS360 Support Desktop Widget
+
+The widget's visible title is being rebranded. The existing package identity,
+installer names and update feed remain unchanged until the release migration is
+ready; organisation-specific branding and ticket routing are not yet available.
 
 ## Prerequisites
 - Node.js (v14+ recommended)
@@ -16,6 +20,9 @@
 ## Running the Application
 - Development: `npm start`
 - Windows build: `npm run build:win`
+- `1 - Demo App.bat` remains disabled until desktop isolation is complete.
+- `2 - Real Data.bat` asks for confirmation and starts the current source with
+  live services. Enrolled devices may contact live services automatically.
 
 ## Releasing
 Double-click `release.bat` or run `npm run release` on Windows. The manager
