@@ -1,11 +1,6 @@
 #!/usr/bin/env node
 'use strict';
 
-if (require.main === module) {
-  console.error('Beta releases are disabled until an isolated release path is ready.');
-  process.exit(1);
-}
-
 const fs = require('fs');
 const path = require('path');
 const readline = require('readline');
