@@ -50,6 +50,7 @@ jobs:
       - name: Upload mac artifacts (backup copy)
         uses: actions/upload-artifact@v4
         with:
+        retention-days: 2
           name: dbs-support-desk-mac
           path: |
             dist/*.dmg
