@@ -96,6 +96,16 @@ async function main() {
   assert.throws(() => release.parseVersion('2.04.1'), /stable/);
   assert(release.compareVersions('2.4.10', '2.4.9') > 0);
 
+  await release.verifyDownloadsSite(async () => ({
+    ok: true, text: async () => '<meta name="support-release-links" content="dynamic-v1">'
+  }));
+  await assert.rejects(() => release.verifyDownloadsSite(async () => ({
+    ok: true, text: async () => '<html>old page</html>'
+  })), /does not support/);
+  await assert.rejects(() => release.verifyDownloadsSite(async () => ({
+    ok: false, status: 503
+  })), /503/);
+
   const fresh = fakeTagRunner('');
   release.ensureRemoteTag(fresh.run, version, 'commit');
   assert(fresh.calls.some(call => call[1] === 'push'));
@@ -123,21 +133,37 @@ async function main() {
     const windows = release.windowsArtifacts(root, version, Date.now());
     const draft = { tagName: tag, isDraft: true, isPrerelease: false, assets: assets(root) };
     release.verifyReleaseAssets(draft, version, windows, macFeed);
+    const fetchSite = async () => ({ ok: true, text: async () => '<meta name="support-release-links" content="dynamic-v1">' });
+    const latest = { ...draft, isDraft: false };
+    await release.verifyPublishedDownloads(version, () => JSON.stringify(latest), fetchSite);
+    await assert.rejects(() => release.verifyPublishedDownloads(version, () =>
+      JSON.stringify({ ...latest, assets: latest.assets.filter(asset => asset.name !== portable) }), fetchSite), /Missing Windows download/);
+    await assert.rejects(() => release.verifyPublishedDownloads(version, () =>
+      JSON.stringify({ ...latest, tagName: 'v2.4.1' }), fetchSite), /latest release/);
     assert.throws(() => release.verifyReleaseAssets(draft, version, windows, macFeed.replace('size: 12', 'size: 99')), /does not match/);
     assert.throws(() => release.verifyReleaseAssets({ ...draft, isDraft: false }, version, windows, macFeed), /draft/);
+    const unsupportedMac = draft.assets.map(item => item.name.endsWith('-arm64.dmg')
+      ? { ...item, name: `other-${version}-arm64.dmg` } : item);
+    assert.throws(() => release.verifyReleaseAssets({ ...draft, assets: unsupportedMac }, version, windows, macFeed), /Missing macOS/);
     const wrongWindowsSize = draft.assets.map(item => item.name === installer ? { ...item, size: item.size + 1 } : item);
     assert.throws(() => release.verifyReleaseAssets({ ...draft, assets: wrongWindowsSize }, version, windows, macFeed), /size does not match/);
 
     for (const [options, answer, expected] of [[{}, 'n', false], [{ badFeed: true }, 'y', 'error'], [{ failedMac: true }, 'y', 'error'], [{}, 'y', true]]) {
       const fake = fakeRunner(root, options);
       const action = release.buildAndPublish({
-        root, run: fake.run, ask: async () => answer, version, sha: 'commit', sleep: async () => {}
+        root, run: fake.run, ask: async () => answer, version, sha: 'commit', sleep: async () => {},
+        verifyPublished: async checkedVersion => assert.strictEqual(checkedVersion, version)
       });
       if (expected === 'error') await assert.rejects(action);
       else assert.strictEqual(await action, expected);
       const published = fake.calls.some(call => call[1] === 'release' && call[2] === 'edit');
       assert.strictEqual(published, expected === true);
     }
+    const verificationFailure = fakeRunner(root);
+    await assert.rejects(() => release.buildAndPublish({
+      root, run: verificationFailure.run, ask: async () => 'y', version, sha: 'commit',
+      sleep: async () => {}, verifyPublished: async () => { throw new Error('site unavailable'); }
+    }), error => error.releasePublished && /site unavailable/.test(error.message));
     console.log('Release manager tests passed');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });

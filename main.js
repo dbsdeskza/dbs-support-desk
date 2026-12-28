@@ -2489,39 +2489,16 @@ ipcMain.on('force-close-app', () => {
 });
 
 // IPC handler for restarting the app
-ipcMain.on('restart-app', async () => {
+ipcMain.on('restart-app', () => {
   log.info('Preparing to restart app for update...');
-  
+
   try {
-    // Close all windows
-    const windows = BrowserWindow.getAllWindows();
-    for (const window of windows) {
-      window.removeAllListeners('close');
-      window.close();
-    }
-    
-    // Give some time for windows to close
-    await new Promise(resolve => setTimeout(resolve, 1000));
-    
-    // Force quit the app
-    log.info('Calling quitAndInstall...');
-    
-    // First try the normal way
-    const success = autoUpdater.quitAndInstall(false, true);
-    
-    // If that fails, force close after a delay
-    if (!success) {
-      log.warn('quitAndInstall returned false, forcing close...');
-      setTimeout(() => {
-        app.exit(0);
-      }, 1000);
-    }
-    
+    autoUpdater.quitAndInstall(false, true);
   } catch (error) {
     log.error('Error during restart:', error);
-    // If we get here, try the forceful approach
-    app.exit(0);
-    process.exit(0);
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('update-error', error.message);
+    }
   }
 });
 
@@ -2546,23 +2523,9 @@ systemPreferences.on('updated', (event, change) => {
 });
 
 // Handle before-quit event
-app.on('before-quit', (e) => {
+app.on('before-quit', () => {
   log.info('App is about to quit...');
-  // Prevent the default quit behavior to ensure our cleanup runs
-  e.preventDefault();
-  
-  // Close all windows
-  const windows = BrowserWindow.getAllWindows();
-  for (const window of windows) {
-    if (!window.isDestroyed()) {
-      window.destroy();
-    }
-  }
-  
-  // Force quit after a short delay
-  setTimeout(() => {
-    app.exit(0);
-  }, 1000);
+  isAppQuitting = true;
 });
 
 // Auto-update error handler

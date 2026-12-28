@@ -9,6 +9,7 @@ const { spawnSync } = require('child_process');
 const ROOT = path.resolve(__dirname, '..');
 const REPO = 'dbsdeskza/dbs-support-desk';
 const WORKFLOW = 'build-mac.yml';
+const DOWNLOADS_URL = 'https://dbsedudesk360.web.app/downloads/';
 
 function command(root, executable, args, capture = false) {
   console.log(`\n> ${executable} ${args.join(' ')}`);
@@ -74,12 +75,14 @@ function windowsArtifacts(root, version, buildStarted) {
     throw new Error('Windows update feed is missing or has the wrong version');
   }
   const installer = decodeURIComponent((feedInstaller[1] || feedInstaller[2] || feedInstaller[3]).trim());
-  if (path.basename(installer) !== installer || !installer.toLowerCase().endsWith('.exe')) {
-    throw new Error('Windows update feed has an invalid installer path');
+  if (installer !== `DBS-Support-Desk-Setup-${version}.exe`) {
+    throw new Error('Windows update feed has an unexpected installer filename');
   }
   const portable = fs.readdirSync(dist).filter(name =>
     name.toLowerCase().endsWith('.exe') && name !== installer && name.includes(version));
-  if (portable.length !== 1) throw new Error('Expected exactly one portable executable for this version');
+  if (portable.length !== 1 || portable[0] !== `DBS-Support-Desk-${version}.exe`) {
+    throw new Error('Expected exactly one correctly named portable executable for this version');
+  }
   const names = [installer, `${installer}.blockmap`, portable[0], 'latest.yml'];
   for (const name of names) {
     const stat = fs.statSync(path.join(dist, name));
@@ -108,8 +111,8 @@ function verifyReleaseAssets(release, version, windows, macFeed) {
   }
   for (const arch of ['x64', 'arm64']) {
     for (const ext of ['dmg', 'zip']) {
-      const suffix = `-${version}-${arch}.${ext}`;
-      const match = [...available.values()].find(asset => asset.name.endsWith(suffix) && asset.size > 0);
+      const names = [`DBS-Support-Desk-${version}-${arch}.${ext}`, `DBS.Support.Desk-${version}-${arch}.${ext}`];
+      const match = names.map(name => available.get(name)).find(asset => asset && asset.size > 0);
       if (!match) throw new Error(`Missing macOS ${arch} ${ext} for v${version}`);
     }
   }
@@ -128,6 +131,38 @@ function verifyReleaseAssets(release, version, windows, macFeed) {
 
 function readJson(run, executable, args) {
   return JSON.parse(run(executable, args, true));
+}
+
+async function verifyDownloadsSite(fetchPage = fetch) {
+  const response = await fetchPage(DOWNLOADS_URL, {
+    cache: 'no-store',
+    signal: AbortSignal.timeout(15000)
+  });
+  if (!response.ok) throw new Error(`Downloads page returned HTTP ${response.status}`);
+  const html = await response.text();
+  if (!html.includes('<meta name="support-release-links" content="dynamic-v1">')) {
+    throw new Error('The public downloads page does not support automatic Support Desk release links');
+  }
+}
+
+async function verifyPublishedDownloads(version, run, fetchPage = fetch) {
+  await verifyDownloadsSite(fetchPage);
+  const latest = readJson(run, 'gh', ['release', 'view', '--repo', REPO,
+    '--json', 'tagName,isDraft,isPrerelease,assets']);
+  if (latest.tagName !== `v${version}` || latest.isDraft || latest.isPrerelease) {
+    throw new Error(`GitHub latest release is not v${version}`);
+  }
+  const available = new Set((latest.assets || []).filter(asset => asset.size > 0).map(asset => asset.name));
+  const required = [`DBS-Support-Desk-Setup-${version}.exe`, `DBS-Support-Desk-${version}.exe`];
+  for (const arch of ['x64', 'arm64']) {
+    for (const ext of ['dmg', 'zip']) {
+      const names = [`DBS-Support-Desk-${version}-${arch}.${ext}`, `DBS.Support.Desk-${version}-${arch}.${ext}`];
+      if (!names.some(name => available.has(name))) throw new Error(`Missing ${arch} ${ext} download`);
+    }
+  }
+  for (const name of required) {
+    if (!available.has(name)) throw new Error(`Missing Windows download: ${name}`);
+  }
 }
 
 function ensureRemoteTag(run, version, sha) {
@@ -165,7 +200,7 @@ async function prepareDraftTag(run, ask, version, sha) {
   ensureRemoteTag(run, version, sha);
 }
 
-async function buildAndPublish({ root, run, ask, version, sha, sleep }) {
+async function buildAndPublish({ root, run, ask, version, sha, sleep, verifyPublished = verifyPublishedDownloads }) {
   const tag = `v${version}`;
   const releaseArgs = ['release', 'view', tag, '--repo', REPO, '--json', 'tagName,isDraft,isPrerelease,assets'];
   const draft = readJson(run, 'gh', releaseArgs);
@@ -216,11 +251,18 @@ async function buildAndPublish({ root, run, ask, version, sha, sleep }) {
     return false;
   }
   run('gh', ['release', 'edit', tag, '--repo', REPO, '--draft=false', '--latest']);
-  const published = readJson(run, 'gh', releaseArgs);
-  if (published.isDraft || published.isPrerelease || published.tagName !== tag) {
-    throw new Error('Could not verify the published release state');
+  try {
+    const published = readJson(run, 'gh', releaseArgs);
+    if (published.isDraft || published.isPrerelease || published.tagName !== tag) {
+      throw new Error('Could not verify the published release state');
+    }
+    await verifyPublished(version, run);
+  } catch (error) {
+    const failure = new Error(`Publish was requested for v${version}, but verification failed: ${error.message}. Check GitHub before retrying.`);
+    failure.releasePublished = true;
+    throw failure;
   }
-  console.log(`\nDBS Support Desk v${version} is published.`);
+  console.log(`\nDBS Support Desk v${version} is published. Downloads page is ready: ${DOWNLOADS_URL}`);
   return true;
 }
 
@@ -253,6 +295,8 @@ async function main() {
       throw new Error('Dependencies are missing; run npm ci first');
     }
     run('gh', ['auth', 'status', '--hostname', 'github.com']);
+    await verifyDownloadsSite();
+    console.log('Public downloads page supports automatic Support Desk releases.');
     run('git', ['fetch', 'origin', 'main']);
     const counts = run('git', ['rev-list', '--left-right', '--count', 'HEAD...refs/remotes/origin/main'], true).split(/\s+/).map(Number);
     if (counts.length !== 2 || !counts.every(Number.isSafeInteger) || counts[1] !== 0) {
@@ -318,8 +362,10 @@ async function main() {
     await prepareDraftTag(run, ask, version, sha);
     await buildAndPublish({ root, run, ask, version, sha, sleep: ms => new Promise(resolve => setTimeout(resolve, ms)) });
   } catch (error) {
-    console.error('\n[RELEASE FAILED]', error.message);
-    console.error('If a draft already exists, resolve the issue and use the resume option. Nothing is published until the final confirmation.');
+    console.error(error.releasePublished ? '\n[PUBLISH REQUESTED — VERIFICATION FAILED]' : '\n[RELEASE FAILED]', error.message);
+    if (!error.releasePublished) {
+      console.error('If a draft already exists, resolve the issue and use the resume option. Nothing is published until the final confirmation.');
+    }
     process.exitCode = 1;
   } finally {
     rl.close();
@@ -327,4 +373,4 @@ async function main() {
 }
 
 if (require.main === module) main();
-module.exports = { parseVersion, compareVersions, bumpVersion, updateVersions, windowsArtifacts, verifyReleaseAssets, ensureRemoteTag, prepareDraftTag, buildAndPublish };
+module.exports = { parseVersion, compareVersions, bumpVersion, updateVersions, windowsArtifacts, verifyReleaseAssets, verifyDownloadsSite, verifyPublishedDownloads, ensureRemoteTag, prepareDraftTag, buildAndPublish };

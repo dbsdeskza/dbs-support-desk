@@ -136,7 +136,7 @@
       "uninstallerIcon": "assets/DBS_Logo.ico",
       "perMachine": false,
       "allowElevation": false,
-      "runAfterFinish": false
+      "runAfterFinish": true
     },
     "publish": [
       {

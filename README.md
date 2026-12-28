@@ -20,7 +20,11 @@ ready; organisation-specific branding and ticket routing are not yet available.
 ## Running the Application
 - Development: `npm start`
 - Windows build: `npm run build:win`
-- `1 - Demo App.bat` remains disabled until desktop isolation is complete.
+- `1 - Demo App.bat` starts the limited beta widget from the separate beta
+  worktrees using local Firebase emulators and fictional data. It requires the
+  beta worktrees, Node.js, Electron, Firebase CLI and Java. Pairing is simulated;
+  tickets, remote connections, toolbox and updates are unavailable. The DBS360
+  desktop demo remains unavailable.
 - `2 - Real Data.bat` asks for confirmation and starts the current source with
   live services. Enrolled devices may contact live services automatically.
 
@@ -31,6 +35,10 @@ Windows locally and macOS using GitHub Actions, verifies both platforms'
 artifacts, and publishes a draft GitHub release only after confirmation.
 The macOS workflow requires the existing QuickSupport build-assets release
 and uploads only to an already-created version release.
+The public downloads page automatically selects the latest published release.
+The manager checks that the page supports this and verifies the published
+Windows and macOS download assets. If the post-publication check fails, check
+GitHub before retrying: the release may already be live.
 
 Run the DBS360 release manager separately to deploy its Cloud Functions;
 publish those monitor fixes before users re-enrol devices. If a release stops
