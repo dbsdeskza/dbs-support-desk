@@ -1,0 +1,61 @@
+{
+  "appId": "com.dbs.supportdesk.local-test",
+  "productName": "DBS360 Support Local Test",
+  "directories": {
+    "output": "dist\\local-live",
+    "buildResources": "assets"
+  },
+  "extraMetadata": {
+    "main": "local-live-main.js"
+  },
+  "files": [
+    "main.js",
+    "local-live-main.js",
+    "local-live-profile.js",
+    "local-live-preload.js",
+    "live-agent.js",
+    "performance-window.js",
+    "support-branding.js",
+    "support-branding-ui.js",
+    "support-links.js",
+    "support-links-ui.js",
+    "beta-renderer-policy.js",
+    "beta-toolbox-lock.js",
+    "index.html",
+    "renderer.js",
+    "widget.css",
+    "beta-local.css",
+    "assets\\DBS_Logo.ico",
+    "assets\\icon.ico",
+    "toolbox-catalog.js",
+    "toolbox-policy.js",
+    "toolbox-runner.js",
+    "toolbox-service.js",
+    "toolbox-ui.js",
+    "toolbox-local-policy.json"
+  ],
+  "extraResources": [
+    {
+      "from": "assets\\DBS_Logo.ico",
+      "to": "assets\\DBS_Logo.ico"
+    },
+    {
+      "from": "tools\\dbs-utilities\\dbs-tech-quickremotehelp.exe",
+      "to": "tools\\dbs-utilities\\dbs-tech-quickremotehelp.exe"
+    },
+    {
+      "from": "tools\\dbs-utilities",
+      "to": "tools\\dbs-utilities",
+      "filter": [
+        "**/*",
+        "!*.dmg"
+      ]
+    }
+  ],
+  "win": {
+    "target": "dir",
+    "icon": "assets\\DBS_Logo.ico",
+    "signAndEditExecutable": false
+  },
+  "publish": null
+}

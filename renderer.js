@@ -1,5 +1,55 @@
-const { ipcRenderer } = require('electron');
-const path = require('path');
+const isDemoWidget = !window.localLiveWidget;
+const isStagingPreview = window.dbs360StagingPreview === true;
+const demoCalls = {
+    'agent-get-status': (...args) => window.demoAgent.getStatus(...args),
+    'agent-enroll': (...args) => window.demoAgent.enroll(...args),
+    'agent-unlink': (...args) => window.demoAgent.unlink(...args),
+    'agent-support-mode': (...args) => window.demoAgent.setSupportMode(...args),
+    'agent-support-branding-get': (...args) => window.demoAgent.getBranding(...args),
+    'agent-support-branding-clear': (...args) => window.demoAgent.clearBranding(...args),
+    'agent-support-links-list': (...args) => window.demoAgent.listSupportLinks(...args),
+    'agent-support-links-open': (...args) => window.demoAgent.openSupportLink(...args),
+    'agent-support-links-clear': (...args) => window.demoAgent.clearSupportLinks(...args),
+    'ticket-device-context': (...args) => window.demoAgent.getTicketContext(...args),
+    'get-app-version': () => window.demoAgent.getVersion(),
+    'widget-metrics': () => window.demoAgent.getWidgetMetrics(),
+    'launch-remote-support': () => Promise.resolve({ success: false, error: 'Remote software is disabled in this demo.' })
+};
+const ipcRenderer = isDemoWidget ? {
+    invoke(channel, ...args) {
+        if (!Object.hasOwn(demoCalls, channel)) return Promise.reject(new Error(`${channel} is unavailable in this demo.`));
+        return demoCalls[channel](...args);
+    },
+    send(channel) { console.warn(`Demo operation unavailable: ${channel}`); },
+    on(channel) { console.warn(`Demo event unavailable: ${channel}`); }
+} : window.localLiveWidget;
+const demoStyles = document.createElement('link');
+demoStyles.rel = 'stylesheet';
+demoStyles.href = 'beta-local.css';
+document.head.insertBefore(demoStyles, document.querySelector('link[href="widget.css"]'));
+const demoNotice = document.createElement('div');
+demoNotice.className = 'preview-notice';
+demoNotice.setAttribute('role', 'note');
+demoNotice.innerHTML = isDemoWidget
+    ? '<strong>Limited demo · fictional data only</strong>Tickets, updates, toolbox and remote connections are unavailable.'
+    : (isStagingPreview ? '<strong>Staging preview</strong>This widget uses the staging copy of DBS360, not the live database. Outbound mail is off. The DBS Toolbox is available from the gear icon.' : '<strong>Local live test</strong>Device monitoring and remote support use production. Tickets and updates are unavailable. The DBS Toolbox is available from the gear icon.');
+if (isDemoWidget || isStagingPreview) {
+    document.querySelector('.widget-container').prepend(demoNotice);
+}
+if (isDemoWidget) {
+    const demoPairing = document.createElement('div');
+    demoPairing.textContent = 'Loading simulated pairing code...';
+    demoNotice.appendChild(demoPairing);
+    window.demoAgent.getDemoCode().then(code => {
+        demoPairing.textContent = `Standalone demo code: ${code}. To test DBS360 pairing, enter the code shown in DBS360 instead.`;
+    }).catch(error => {
+        demoPairing.textContent = `Demo pairing code unavailable: ${error.message}`;
+    });
+} else {
+    const ready = document.querySelector('#support-mode option[value="ready"]');
+    ready.disabled = false;
+    ready.textContent = 'Always Ready';
+}
 
 // Load saved form data from localStorage
 function loadFormData() {
@@ -81,13 +131,8 @@ function initClearButton() {
 document.addEventListener('DOMContentLoaded', () => {
     console.log('DOM fully loaded and parsed');
 
-    // Hide DBS Toolbox on macOS (Windows-only utilities)
-    if (process.platform === 'darwin') {
-        const toolboxToggle = document.getElementById('toolbox-toggle');
-        if (toolboxToggle) toolboxToggle.style.display = 'none';
-        const toolboxPopup = document.getElementById('toolbox-popup');
-        if (toolboxPopup) toolboxPopup.style.display = 'none';
-    }
+    // The DBS Toolbox is restored by toolbox-ui.js for the local live test.
+    // The limited demo hides it because that demo has no toolbox bridge.
 
     // Get form and critical elements
     const ticketForm = document.getElementById('ticket-form');
@@ -99,6 +144,12 @@ document.addEventListener('DOMContentLoaded', () => {
     const descriptionInput = document.getElementById('description');
     const ticketStatus = document.getElementById('ticket-status');
     const submitButton = ticketForm ? ticketForm.querySelector('button[type="submit"]') : null;
+    if (submitButton) {
+        submitButton.disabled = isDemoWidget;
+        submitButton.title = isStagingPreview ? 'Submit a ticket to the staging preview.' : isDemoWidget
+            ? 'Ticket submission is not available in this demo yet.'
+            : 'Ticket submission is not available in the local live test.';
+    }
     
     // Load saved form data and initialize clear button
     loadFormData();
@@ -274,11 +325,24 @@ document.addEventListener('DOMContentLoaded', () => {
                     // Generate a random password and launch remote support with it
                     const result = await ipcRenderer.invoke('launch-remote-support', 'generate');
 
-                    if (result.success) {
+                    // Record the ID of the app this organisation actually uses. Never fall back
+                    // to the bundled RustDesk ID when TeamViewer, AnyDesk or a custom app is chosen.
+                    if (result && (result.success || result.provider)) {
+                        const provider = result.provider || 'rustdesk';
+                        const appName = result.appName || (provider === 'rustdesk' ? 'RustDesk' : provider);
+                        let password = result.password || '';
+                        if (!password) {
+                            password = provider === 'rustdesk'
+                                ? 'Not captured'
+                                : 'Not captured automatically - shown in the ' + appName + ' window on the user\'s computer';
+                        }
                         remoteSupportData = {
-                            id: result.remoteId || 'Could not retrieve automatically',
-                            password: result.password
+                            app: appName,
+                            provider,
+                            id: result.remoteId || ('Not available yet - read the ID shown in ' + appName),
+                            password
                         };
+                        if (!result.success && result.error) console.warn('Remote support launch:', result.error);
 
                         if (result.warning) {
                             console.warn('Remote support warning:', result.warning);
@@ -351,7 +415,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Add event listener to form (once, robust)
     if (ticketForm) {
-        ticketForm.addEventListener('submit', handleTicketSubmission);
+        ticketForm.addEventListener('submit', isDemoWidget ? event => {
+            event.preventDefault();
+            if (ticketStatus) ticketStatus.textContent = 'Ticket submission is not available in this demo yet.';
+        } : handleTicketSubmission);
     } else {
         console.error('Ticket form not found');
     }
@@ -705,9 +772,11 @@ document.addEventListener('DOMContentLoaded', () => {
   initUpdateNotification();
   
   // Check for updates after a short delay
-  setTimeout(() => {
-    ipcRenderer.send('check-for-updates');
-  }, 2000);
+  if (!isDemoWidget && !isStagingPreview) {
+    setTimeout(() => {
+      ipcRenderer.send('check-for-updates');
+    }, 2000);
+  }
 });
 
 // Initialize update notification element
@@ -902,7 +971,6 @@ document.addEventListener('DOMContentLoaded', () => {
     initTheme();
     
     // Set version number from package.json
-    const { ipcRenderer } = require('electron');
     ipcRenderer.invoke('get-app-version').then(version => {
         const versionElement = document.getElementById('version-display');
         if (versionElement) {
@@ -952,141 +1020,8 @@ if (minimizeButton) {
     });
 }
 
-// DBS Toolbox Management
 function initToolbox() {
-    console.log('Initializing Toolbox...');
-    
-    const toolboxToggle = document.getElementById('toolbox-toggle');
-    const toolboxPopup = document.getElementById('toolbox-popup');
-    const closeToolbox = document.getElementById('close-toolbox');
-    const toolboxButtons = document.querySelectorAll('.toolbox-item');
-
-    console.log('Toolbox Elements:', {
-        toolboxToggle: !!toolboxToggle,
-        toolboxPopup: !!toolboxPopup,
-        closeToolbox: !!closeToolbox,
-        toolboxButtons: toolboxButtons.length
-    });
-
-    // Get the base path for tools based on environment
-    const isDev = process.env.NODE_ENV === 'development' || (window && window.process && window.process.type);
-    let toolsBasePath;
-    
-    if (isDev) {
-        // Development path (relative to project root)
-        toolsBasePath = path.join(__dirname, 'tools', 'dbs-utilities');
-    } else {
-        // Production path - point to app.asar.unpacked
-        const appPath = process.resourcesPath;
-        toolsBasePath = path.join(appPath.replace('app.asar', 'app.asar.unpacked'), 'tools', 'dbs-utilities');
-    }
-
-    console.log('Tools base path:', toolsBasePath);
-
-    // Tool paths mapping - now using the correct base path
-    const toolPaths = {
-        'disk-cleanup': 'DiskCleaner.exe',
-        'uninstall-manager': 'Uninstaler.exe',
-        'startup-manager': 'StartupManager.exe',
-        'memory-optimizer': 'memdefrag.exe',
-        'check-disk': 'CheckDisk.exe',
-        'software-update': 'SoftwareUpdate.exe',
-        'registry-repair': 'RegistryCleaner.exe',
-        'registry-defrag': 'regdefrag.exe'
-    };
-
-    console.log('Tool paths:', toolPaths);
-
-    // Toggle toolbox popup
-    if (toolboxToggle) {
-        console.log('Adding click event to toolbox toggle button');
-        toolboxToggle.addEventListener('click', (e) => {
-            console.log('Toolbox toggle clicked');
-            e.stopPropagation();
-            const isVisible = toolboxPopup.style.display === 'block';
-            console.log('Current popup state:', isVisible ? 'visible' : 'hidden');
-            toolboxPopup.style.display = isVisible ? 'none' : 'block';
-            console.log('New popup state:', isVisible ? 'hidden' : 'visible');
-        });
-    } else {
-        console.error('Toolbox toggle button not found!');
-    }
-
-    // Close toolbox when clicking close button
-    if (closeToolbox) {
-        closeToolbox.addEventListener('click', (e) => {
-            console.log('Close toolbox button clicked');
-            e.stopPropagation();
-            toolboxPopup.style.display = 'none';
-        });
-    }
-
-    // Close toolbox when clicking outside
-    document.addEventListener('click', (e) => {
-        if (toolboxPopup && !toolboxPopup.contains(e.target) && e.target !== toolboxToggle) {
-            console.log('Clicked outside toolbox, closing');
-            toolboxPopup.style.display = 'none';
-        }
-    });
-
-    // Handle toolbox button clicks
-    if (toolboxButtons.length > 0) {
-        console.log(`Found ${toolboxButtons.length} toolbox buttons`);
-        toolboxButtons.forEach(button => {
-            button.addEventListener('click', async (e) => {
-                e.stopPropagation();
-                const toolId = button.getAttribute('data-tool');
-                const toolExe = toolPaths[toolId];
-                const toolName = button.querySelector('span').textContent;
-                
-                console.log(`Tool button clicked: ${toolName} (${toolId})`);
-                console.log('Tool executable:', toolExe);
-                
-                if (toolExe) {
-                    console.log(`Attempting to launch: ${toolName}`);
-                    
-                    // Show loading state
-                    const originalContent = button.innerHTML;
-                    button.disabled = true;
-                    button.innerHTML = '<i class="bi bi-hourglass-split"></i> Launching...';
-                    
-                    try {
-                        // Get the full path to the tool
-                        const fullPath = path.join(toolsBasePath, toolExe);
-                        console.log('Full tool path:', fullPath);
-                        
-                        // Send the tool path to the main process
-                        ipcRenderer.send('launch-tool', {
-                            path: fullPath,
-                            name: toolName
-                        });
-                        console.log(`Successfully requested launch of ${toolName}`);
-                    } catch (error) {
-                        console.error(`Error launching ${toolName}:`, error);
-                        showNotification(`Error launching ${toolName}: ${error.message}`, 'error');
-                    } finally {
-                        // Restore button state after a short delay to show feedback
-                        setTimeout(() => {
-                            button.innerHTML = originalContent;
-                            button.disabled = false;
-                        }, 1000);
-                    }
-                } else {
-                    console.error(`No path found for tool: ${toolId}`);
-                    showNotification(`Error: Tool configuration missing for ${toolId}`, 'error');
-                }
-                
-                // Close the toolbox after selection
-                if (toolboxPopup) {
-                    toolboxPopup.style.display = 'none';
-                }
-            });
-        });
-    } else {
-        console.error('No toolbox buttons found!');
-    }
-    
-    console.log('Toolbox initialization complete');
+    // toolbox-ui.js owns the toolbox controls.
 }
 
 // Handle tool launch success
@@ -1191,19 +1126,36 @@ document.addEventListener('DOMContentLoaded', () => {
 // ============================================================
 // EduDesk360 device agent — link status + enrolment
 // ============================================================
+function escapeDemoText(value) {
+    return String(value || '').replace(/[&<>"']/g, char =>
+        ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
+}
+
 function renderAgentLink(status) {
     const el = document.getElementById('agent-link-area');
     if (!el) return;
     if (status.enrolled) {
         el.innerHTML = `
             <span style="color:#28a745;">&#9679;</span>
-            Linked to EduDesk${status.linkedToAsset ? ' (asset matched)' : ''}
-            <span class="text-muted">· ${status.hostname}</span>
+            Linked to DBS360${status.linkedToAsset ? ' (asset matched)' : ''}
+            <span class="text-muted">· ${escapeDemoText(status.hostname)}</span>
             &nbsp;<a href="#" id="agent-unlink" class="text-muted" style="font-size:11px;">unlink</a>
             ${status.lastSeen ? `<div class="text-muted" style="font-size:10px;">last seen ${new Date(status.lastSeen).toLocaleString()}</div>` : ''}
-            ${status.lastError ? `<div style="color:#dc3545;font-size:10px;">${status.lastError}</div>` : ''}`;
+            ${status.lastError ? `<div style="color:#dc3545;font-size:10px;">${escapeDemoText(status.lastError)}</div>` : ''}`;
         el.querySelector('#agent-unlink').addEventListener('click', async (e) => {
             e.preventDefault();
+            if (!isDemoWidget && !e.currentTarget.dataset.confirmUnlink) {
+                const link = e.currentTarget;
+                link.dataset.confirmUnlink = 'yes';
+                link.textContent = 'Confirm unlink (revokes live link)';
+                setTimeout(() => {
+                    if (link.isConnected) {
+                        delete link.dataset.confirmUnlink;
+                        link.textContent = 'unlink';
+                    }
+                }, 10000);
+                return;
+            }
             const result = await ipcRenderer.invoke('agent-unlink');
             if (!result || !result.success) {
                 let message = el.querySelector('#agent-unlink-error');
@@ -1220,7 +1172,7 @@ function renderAgentLink(status) {
         });
     } else {
         el.innerHTML = `
-            <a href="#" id="agent-link-toggle" class="text-muted">Link this device to EduDesk</a>
+            <a href="#" id="agent-link-toggle" class="text-muted">Link this device to DBS360</a>
             <div id="agent-link-form" style="display:none; margin-top:6px;">
                 <div style="display:flex; gap:4px;">
                     <input type="text" id="agent-code-input" class="form-control form-control-sm"
@@ -1262,19 +1214,28 @@ async function refreshAgentLink() {
     }
 }
 
+let supportLinksUi;
+let supportBrandingUi;
 function renderSupportMode(status) {
+    if (supportLinksUi) supportLinksUi.setEnrolled(status.enrolled);
+    if (supportBrandingUi) supportBrandingUi.setEnrolled(status.enrolled);
     document.getElementById('support-preferences').hidden = !status.enrolled;
     const select = document.getElementById('support-mode');
     if (document.activeElement !== select) select.value = status.supportMode;
     document.getElementById('support-readiness').textContent = status.ready ? '(client running)' : '(standby)';
-    document.getElementById('support-mode-note').textContent = status.supportMode === 'paused'
-        ? 'Automatic launches paused. Open Remote Support yourself when you want help.'
-        : status.supportMode === 'ready'
-            ? 'Opens at sign-in and reopens if closed. Choose On Demand to stop automatic launches.'
-            : 'Opens when support requests it. Check the requester before accepting.';
+    document.getElementById('support-mode-note').textContent = isDemoWidget
+        ? 'Demo only: remote software will not open, even when support requests it.'
+        : 'Always Ready can open remote support when requested by your support team.';
 }
 
 document.addEventListener('DOMContentLoaded', () => {
+    supportLinksUi = window.demoSupportLinksUi.createSupportLinksUi({
+        document, invoke: (channel, ...args) => ipcRenderer.invoke(channel, ...args),
+        demo: isDemoWidget
+    });
+    supportBrandingUi = window.demoSupportBrandingUi.createSupportBrandingUi({
+        document, invoke: (channel, ...args) => ipcRenderer.invoke(channel, ...args)
+    });
     refreshAgentLink();
     const select = document.getElementById('support-mode');
     ipcRenderer.on('show-support-settings', async () => {

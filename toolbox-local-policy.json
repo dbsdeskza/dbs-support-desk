@@ -1,0 +1,14 @@
+{
+  "chain": [
+    {
+      "id": "local-test",
+      "name": "Local test",
+      "enabled": true,
+      "password": {
+        "algorithm": "scrypt",
+        "salt": "07d6d8bcfa8d29c917cf2a88493743a3",
+        "hash": "38f46bc0cf24391c9571d54b7297f5783e42805dd86ace0fd5128ff10e6befe5"
+      }
+    }
+  ]
+}

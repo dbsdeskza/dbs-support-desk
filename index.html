@@ -2,409 +2,29 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <title>DBS Support Desk</title>
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.1.3/dist/css/bootstrap.min.css" rel="stylesheet">
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.8.1/font/bootstrap-icons.css">
-    <style>
-        :root {
-            /* Light theme (default) */
-            --bg-primary: #ffffff;
-            --bg-secondary: #f8f9fa;
-            --text-primary: #212529;
-            --text-secondary: #6c757d;
-            --border-color: #dee2e6;
-            --card-bg: #ffffff;
-            --shadow-color: rgba(0, 0, 0, 0.1);
-        }
-
-        [data-theme="dark"] {
-            --bg-primary: #1a1a2e;
-            --bg-secondary: #16213e;
-            --text-primary: #f8f9fa;
-            --text-secondary: #adb5bd;
-            --border-color: #495057;
-            --card-bg: #0f3460;
-            --shadow-color: rgba(0, 0, 0, 0.3);
-        }
-
-        html, body {
-            margin: 0;
-            padding: 0;
-            width: 100%;
-            height: 100%;
-            overflow-y: auto;
-            overflow-x: hidden;
-            background-color: transparent;
-        }
-        
-        body {
-            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
-            background-color: var(--bg-primary);
-            color: var(--text-primary);
-            transition: background-color 0.3s ease, color 0.3s ease;
-            display: flex;
-            justify-content: center;
-            align-items: flex-start;
-            -webkit-overflow-scrolling: touch;
-        }
-        
-        .widget-container {
-            background-color: var(--bg-primary);
-            border-radius: 12px;
-            box-shadow: 0 4px 15px var(--shadow-color);
-            padding: 12px;
-            width: 100%;
-            max-width: 350px;
-            height: 100vh;
-            display: flex;
-            flex-direction: column;
-            gap: 8px;
-            overflow-y: auto;
-            overflow-x: hidden;
-            position: relative;
-            transition: all 0.3s ease;
-        }
-        
-        .widget-header {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            margin-bottom: 8px;
-            flex-shrink: 0;
-            padding: 0;
-        }
-        
-        .header-left {
-            display: flex;
-            align-items: center;
-            gap: 10px;
-        }
-        
-        .header-right {
-            display: flex;
-            align-items: center;
-            gap: 10px;
-        }
-        
-        .version-badge {
-            background: var(--bg-secondary);
-            color: var(--text-secondary);
-            padding: 2px 8px;
-            border-radius: 10px;
-            font-size: 0.75rem;
-            font-weight: 500;
-            border: 1px solid var(--border-color);
-        }
-        
-        .theme-toggle, .exit-button {
-            background: none;
-            border: none;
-            color: var(--text-primary);
-            cursor: pointer;
-            font-size: 1.2rem;
-            padding: 5px;
-            border-radius: 50%;
-            width: 32px;
-            height: 32px;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            transition: background-color 0.2s;
-        }
-        
-        .theme-toggle:hover, .exit-button:hover {
-            background-color: var(--bg-secondary);
-        }
-        
-        .exit-button {
-            font-size: 1.4rem;
-            margin-left: 5px;
-        }
-        
-        /* Update other elements to use CSS variables */
-        .minimize-btn, .close-btn {
-            background: none;
-            border: none;
-            color: var(--text-secondary);
-            font-size: 20px;
-            cursor: pointer;
-            padding: 5px;
-            border-radius: 4px;
-            transition: all 0.2s ease;
-        }
-        
-        .minimize-btn:hover, .close-btn:hover {
-            background-color: var(--bg-secondary);
-        }
-        
-        /* Add more theme-specific styles as needed */
-        
-        .support-section {
-            background-color: var(--bg-secondary);
-            border-radius: 8px;
-            padding: 12px;
-            margin: 0;
-        }
-        
-        #remote-support-section .support-section {
-            padding: 16px 12px;
-            display: flex;
-            flex-direction: column;
-            justify-content: center;
-            min-height: 84px; /* Fixed height for consistent spacing */
-        }
-        
-        #remote-support-btn {
-            margin: 0;
-            padding: 10px 16px;
-            font-size: 15px;
-            line-height: 1.4;
-            height: auto;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-        }
-        
-        .row {
-            margin: 0;
-            flex-shrink: 0;
-        }
-        
-        .btn-primary {
-            background-color: #2ecc71;
-            border-color: #27ae60;
-            width: 100%;
-            margin: 0;
-            padding: 8px 12px;
-        }
-        
-        .btn-primary:hover {
-            background-color: #27ae60;
-        }
-        
-        .input-group {
-            margin-bottom: 5px;
-        }
-        
-        .section {
-            margin-bottom: 5px;
-        }
-        
-        #ai-response, #remote-support-status {
-            max-height: 100px;
-            overflow-y: auto;
-            font-size: 0.9em;
-        }
-        
-        .logo {
-            max-width: 100px;
-            display: block;
-            margin: 0 auto 15px;
-        }
-        
-        #ticket-section {
-            flex: 1;
-            display: flex;
-            flex-direction: column;
-            overflow-y: auto;
-            overflow-x: hidden;
-            padding: 0 4px 0 0;
-            gap: 8px;
-            -webkit-overflow-scrolling: touch;
-            margin-right: -8px;
-            padding-right: 8px;
-        }
-        
-        /* Custom scrollbar */
-        #ticket-section::-webkit-scrollbar {
-            width: 6px;
-        }
-        
-        #ticket-section::-webkit-scrollbar-track {
-            background: transparent;
-        }
-        
-        #ticket-section::-webkit-scrollbar-thumb {
-            background-color: var(--text-secondary);
-            border-radius: 3px;
-        }
-        
-        #ticket-form {
-            display: flex;
-            flex-direction: column;
-            gap: 3px;
-            overflow: hidden;
-            flex-grow: 1;
-        }
-        
-        .form-group {
-            margin: 0;
-        }
-        
-        .form-control {
-            font-size: 0.85rem;
-            padding: 4px 8px;
-            height: auto;
-        }
-        
-        #description {
-            min-height: 60px;
-            max-height: 80px;
-            resize: none;
-        }
-        
-        #remote-support-status {
-            font-size: 0.8rem;
-            padding: 5px;
-            margin-bottom: 5px;
-            max-height: 60px;
-            overflow: hidden;
-            text-overflow: ellipsis;
-        }
-        
-        .performance-metrics {
-            flex-shrink: 0;
-            margin: 0;
-            display: flex;
-            flex-direction: column;
-            gap: 8px;
-        }
-        
-        .progress {
-            height: 8px;
-            margin: 4px 0;
-            background-color: var(--bg-secondary);
-            border-radius: 4px;
-            overflow: hidden;
-            width: 100%;
-        }
-        
-        .progress-bar {
-            transition: width 0.3s ease;
-            min-width: 0%;
-            height: 100%;
-        }
-        
-        .performance-metrics .metric {
-            margin-bottom: 3px;
-        }
-        
-        .performance-metrics .progress {
-            height: 15px;
-        }
-        
-        #ticket-form .btn-primary {
-            flex-shrink: 0;
-            width: 100%;
-            max-width: 330px;
-            align-self: center;
-            margin-top: 3px;
-            padding: 8px;
-            font-size: 0.9rem;
-        }
-        
-        label {
-            margin-bottom: 1px;
-            font-size: 0.8rem;
-        }
-        
-        #remote-support-section {
-            margin-bottom: 5px;
-        }
-        
-        #remote-support-btn {
-            width: 100%;
-            margin-bottom: 3px;
-            padding: 8px;
-            font-size: 0.9rem;
-        }
-        
-        .toolbox-popup {
-            position: absolute;
-            top: 50%;
-            left: 50%;
-            transform: translate(-50%, -50%);
-            background-color: var(--bg-primary);
-            border-radius: 10px;
-            padding: 10px;
-            box-shadow: 0 4px 15px var(--shadow-color);
-            display: none;
-        }
-        
-        .toolbox-content {
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-        }
-        
-        .toolbox-header {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            margin-bottom: 10px;
-        }
-        
-        .toolbox-body {
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-        }
-        
-        .toolbox-grid {
-            display: grid;
-            grid-template-columns: repeat(2, 1fr);
-            gap: 10px;
-        }
-        
-        .toolbox-item {
-            background-color: var(--bg-secondary);
-            border: 1px solid var(--border-color);
-            padding: 12px 10px;
-            border-radius: 10px;
-            cursor: pointer;
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            transition: all 0.2s ease;
-            color: var(--text-primary);
-        }
-        
-        .toolbox-item:hover {
-            background-color: var(--bg-primary);
-            transform: translateY(-2px);
-            box-shadow: 0 4px 8px rgba(0,0,0,0.1);
-        }
-        
-        .toolbox-item i {
-            font-size: 28px;
-            margin-bottom: 8px;
-            color: #2ecc71; /* Bright green color for better visibility */
-            transition: all 0.2s ease;
-        }
-        
-        .toolbox-item:hover i {
-            color: #27ae60; /* Slightly darker green on hover */
-        }
-        
-        .toolbox-item span {
-            font-size: 14px;
-            font-weight: 500;
-            text-align: center;
-        }
-    </style>
+    <title>Support</title>
+    <link rel="stylesheet" href="widget.css">
 </head>
 <body>
     <div class="container-fluid widget-container">
         <div class="widget-header">
             <div class="header-left">
-                <h5 style="margin: 0; font-weight: 600;">DBS Support Desk</h5>
+                <div class="brand-mark" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 13v-1a8 8 0 0 1 16 0v1"/><path d="M4 13h2v5H5a2 2 0 0 1-2-2v-1a2 2 0 0 1 1-2Zm16 0h-2v5h1a2 2 0 0 0 2-2v-1a2 2 0 0 0-1-2Z"/><path d="M18 18c0 2-2 3-5 3"/></svg>
+                </div>
+                <div class="brand-copy">
+                    <p class="brand-eyebrow">Your support team</p>
+                    <h1 id="support-brand-name">Support</h1>
+                    <div id="support-brand-tagline" class="small text-muted"></div>
+                    <div id="support-brand-status" class="small text-muted" role="status" aria-live="polite"></div>
+                </div>
             </div>
             <div class="header-right">
-                <button id="toolbox-toggle" class="theme-toggle" title="DBS Toolbox">
-                    <i class="bi bi-gear"></i>
+                <button id="toolbox-toggle" class="theme-toggle" title="DBS Toolbox" aria-label="Open toolbox">
+                    <span aria-hidden="true">&#9881;</span>
                 </button>
-                <button id="theme-toggle" class="theme-toggle" title="Toggle theme">
-                    <span class="theme-icon">🌙</span>
+                <button id="theme-toggle" class="theme-toggle" title="Toggle theme" aria-label="Toggle light or dark theme">
+                    <span class="theme-icon" aria-hidden="true">🌙</span>
                 </button>
             </div>
         </div>
@@ -412,16 +32,24 @@
         <!-- Remote Support Section -->
         <div id="remote-support-section" class="row" style="margin-bottom: 0;">
             <div class="col-12">
-                <div class="support-section" style="padding: 8px;">
+                <div class="support-section">
+                    <p class="section-kicker">Here when you need us</p>
+                    <div class="section-heading"><h2>Remote assistance</h2><span class="section-badge">On your terms</span></div>
+                    <p class="section-description">Start a session when your support team asks you to connect.</p>
                     <button id="remote-support-btn" class="btn btn-primary" style="width: 100%;">
-                        Launch Remote Support
+                        Start remote support
                     </button>
                     <div id="remote-support-status" class="mt-2 text-center" style="margin-bottom: 0;"></div>
                     <div id="agent-link-area" class="mt-1 text-center" style="font-size: 12px;"></div>
+                    <div id="agent-support-links" hidden class="mt-2">
+                        <button id="support-links-load" type="button" class="btn btn-sm btn-outline-primary w-100">Show other support options</button>
+                        <div id="support-links-status" class="small text-muted mt-1" role="status" aria-live="polite"></div>
+                        <div id="support-links-list" class="d-grid gap-1 mt-1"></div>
+                    </div>
                     <div id="support-preferences" hidden class="mt-2">
                         <label for="support-mode" class="small mb-1">Remote support <span id="support-readiness" class="text-muted"></span></label>
                         <select class="form-select form-select-sm" id="support-mode">
-                            <option value="ready">Always Ready</option>
+                            <option value="ready" disabled>Always Ready (unavailable in demo)</option>
                             <option value="on-demand" selected>On Demand</option>
                             <option value="paused">Pause automatic launches</option>
                         </select>
@@ -435,10 +63,10 @@
         <div class="row" style="margin-top: 4px;">
             <div class="col-12">
                 <div class="support-section">
-                    <h5 class="text-center">System Performance</h5>
+                    <div class="section-heading"><h2>Device health</h2><span class="section-badge">Live overview</span></div>
                     <div class="performance-metrics">
                         <div class="metric">
-                            <label>HDD Space</label>
+                            <label>Disk</label>
                             <div class="progress">
                                 <div id="disk-progress" class="progress-bar" role="progressbar"></div>
                             </div>
@@ -467,7 +95,9 @@
         <div id="ticket-section" class="row">
             <div class="col-12">
                 <div class="support-section">
-                    <h5 class="text-center">Log a Support Ticket</h5>
+                    <p class="section-kicker">Need a hand?</p>
+                    <div class="section-heading"><h2>Send a support request</h2></div>
+                    <p class="section-description">Tell your support team what you need help with.</p>
                     <form id="ticket-form">
                         <div class="form-group">
                             <label for="full-name">Full Name</label>
@@ -509,6 +139,7 @@
                             <textarea class="form-control" id="description" placeholder="Describe your issue" rows="3" spellcheck="true" oncontextmenu="return true;" tabindex="7" required></textarea>
                         </div>
                         <button type="submit" class="btn btn-primary">Submit Ticket</button>
+                        <div id="ticket-status" role="status" aria-live="polite"></div>
                     </form>
                 </div>
             </div>
@@ -561,13 +192,9 @@
         </div>
     </div>
 
-    <script>
-        const minBtn = document.getElementById('minimize-btn');
-        if (minBtn) minBtn.addEventListener('click', () => {
-            window.require('electron').ipcRenderer.send('minimize-window');
-        });
-    </script>
+    <script src="support-links-ui.js"></script>
+    <script src="support-branding-ui.js"></script>
     <script src="renderer.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.1.3/dist/js/bootstrap.bundle.min.js"></script>
+    <script src="toolbox-ui.js"></script>
 </body>
 </html>

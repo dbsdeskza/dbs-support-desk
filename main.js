@@ -1,6 +1,11 @@
+const LOCAL_LIVE_TEST = global.__dbs360LocalLiveTest === true;
+const STAGING_PREVIEW = global.__dbs360StagingPreview === true && process.env.DBS360_STAGING_PREVIEW === '1' && process.env.GCLOUD_PROJECT === 'dbs360-stage-dc9e0edc';
+// Normal launches use the live project. Staging and local live test launchers still set their flags.
+delete global.__dbs360LocalLiveTest;
+delete global.__dbs360StagingPreview;
+
 const { app, BrowserWindow, ipcMain, screen, Tray, Menu, dialog, MenuItem } = require('electron');
 const path = require('path');
-const nodemailer = require('nodemailer');
 const si = require('systeminformation');
 const { download } = require('electron-dl');
 const fs = require('fs');
@@ -14,7 +19,10 @@ const { shell } = require('electron');
 const https = require('https');
 const { systemPreferences } = require('electron');
 const { nativeImage } = require('electron');
-const deviceAgent = require('./agent');
+const deviceAgent = require('./live-agent');
+const { createRemoteSupportFlow } = require('./remote-support-flow');
+let remoteSupportFlowRef = null;
+const { installRendererPolicy } = require('./beta-renderer-policy');
 
 // Import package.json to get version
 const { version } = require('./package.json');
@@ -46,6 +54,22 @@ const PLATFORM_CONFIG = {
 
 // Remote Support executable name in tools/dbs-utilities
 const REMOTE_SUPPORT_EXE = 'dbs-tech-quickremotehelp.exe';
+
+// Name of the bundled RustDesk client's config folder (inner executable name on Windows).
+let remoteSupportInnerNameCache = null;
+async function detectRemoteSupportInnerName() {
+  if (remoteSupportInnerNameCache) return remoteSupportInnerNameCache;
+  try {
+    if (PLATFORM_CONFIG.isMac) {
+      const rs = await ensureRemoteSupportMacApp();
+      remoteSupportInnerNameCache = rs && rs.binaryPath ? path.basename(rs.binaryPath) : null;
+    } else {
+      remoteSupportInnerNameCache = await probeRemoteSupportWindowsInnerName(getRemoteSupportExePath());
+    }
+  } catch { remoteSupportInnerNameCache = null; }
+  return remoteSupportInnerNameCache;
+}
+function remoteSupportFlowConfigName() { return remoteSupportInnerNameCache; }
 
 // Remote Support macOS installers in tools/dbs-utilities (per CPU architecture)
 const REMOTE_SUPPORT_DMG = {
@@ -1140,11 +1164,14 @@ ipcMain.handle('get-app-version', () => {
 
 // Ticket Submission Handler
 ipcMain.handle('send-ticket', async (event, ticketData) => {
+    if (LOCAL_LIVE_TEST) {
+      return { success: false, message: 'Ticket submission is unavailable in the local live test.' };
+    }
     console.log(`[send-ticket handler] Invoked at ${new Date().toISOString()}`);
     try {
         // Prepare email content (plain text)
         const remoteSupportText = ticketData.remoteSupport
-            ? `\nRemote Support Session:\n  ID: ${ticketData.remoteSupport.id}\n  Password: ${ticketData.remoteSupport.password}\n`
+            ? `\nRemote Support Session:\n  App: ${ticketData.remoteSupport.app || 'RustDesk'}\n  ID: ${ticketData.remoteSupport.id}\n  Password: ${ticketData.remoteSupport.password || 'Not captured'}\n`
             : '';
         const emailContent = `Support Ticket Details:\n\nSubject: ${ticketData.subject || 'No Subject'}\nFull Name: ${ticketData.fullName}\nCompany Name: ${ticketData.companyName || 'Not Provided'}\nProvince: ${ticketData.province || 'Not Provided'}\nEmail: ${ticketData.email}\nPhone: ${ticketData.phone}\n${remoteSupportText}\nDescription:\n${ticketData.description}\n\nSystem Information:\n${JSON.stringify(ticketData.systemInfo, null, 2)}\n`;
 
@@ -1306,8 +1333,9 @@ ipcMain.handle('send-ticket', async (event, ticketData) => {
             ? `<div style="background:#e8f5e9;padding:12px;border-radius:6px;margin-bottom:18px;border-left:4px solid #2ecc71;">
                     <h3 style="margin:0 0 10px 0;color:#2c3e50;">Remote Support Session:</h3>
                     <table cellpadding="4" cellspacing="0" style="border-collapse:collapse;font-size:15px;">
-                        <tr><td style="font-weight:bold;width:120px;">Support ID:</td><td>${ticketData.remoteSupport.id}</td></tr>
-                        <tr><td style="font-weight:bold;">Password:</td><td>${ticketData.remoteSupport.password}</td></tr>
+                        <tr><td style="font-weight:bold;width:120px;">Remote app:</td><td>${ticketData.remoteSupport.app || 'RustDesk'}</td></tr>
+                    <tr><td style="font-weight:bold;width:120px;">Support ID:</td><td>${ticketData.remoteSupport.id}</td></tr>
+                        <tr><td style="font-weight:bold;">Password:</td><td>${ticketData.remoteSupport.password || 'Not captured'}</td></tr>
                     </table>
                 </div>`
             : '';
@@ -1340,98 +1368,46 @@ ipcMain.handle('send-ticket', async (event, ticketData) => {
         `;
 
         // Send email using nodemailer (existing logic)
-        const transporter = nodemailer.createTransport({
-          host: 'za-smtp-outbound-1.mimecast.co.za',
-          port: 587,
-          secure: false, // Use TLS
-          auth: {
-            user: 'no-reply@dbstech.co.za',
-            pass: 'Insc@pe2026NOT#'
-          },
-          tls: {
-            // Do not fail on invalid certs
-            rejectUnauthorized: false
-          }
+        // Submit through the linked organisation's server-side routing.
+        // The widget no longer sends mail itself and no longer stores a mail password.
+        const deviceFile = path.join(app.getPath('userData'), 'edudesk-device.json');
+        let device = null;
+        try { device = JSON.parse(fs.readFileSync(deviceFile, 'utf8')); } catch { device = null; }
+        if (!device || !device.deviceId || !device.deviceKey) {
+          return { success: false, message: 'Link this device before submitting a ticket.' };
+        }
+        const { postJson } = require('./beta-agent-transport');
+        const result = await postJson('deviceSupportTicket', {
+          deviceId: device.deviceId,
+          deviceKey: device.deviceKey,
+          subject: ticketData.subject || ('Support Ticket from ' + (ticketData.fullName || 'user')),
+          description: emailContent,
+          email: ticketData.email,
+          fullName: ticketData.fullName,
+          companyName: ticketData.companyName,
+          phone: ticketData.phone,
+          province: ticketData.province,
+          requestId: crypto.randomUUID()
         });
-
-        const mailOptions = {
-          from: `"${ticketData.fullName} via DBS Support Desk" <${ticketData.email}>`,
-          to: 'support@dbstech.co.za',
-          cc: ticketData.email,
-          subject: ticketData.subject || `Support Ticket from ${ticketData.fullName}`,
-          text: emailContent,
-          html: emailHtml,
-          replyTo: ticketData.email
-        };
-
-        console.log('Preparing to send ticket email');
-        const info = await transporter.sendMail(mailOptions);
-
-        console.log('Ticket email sent:', info.messageId);
-        return { success: true, messageId: info.messageId };
+        return { success: true, destination: result.destination || null, messageId: result.ticketId || null };
     } catch (error) {
         console.error('Ticket submission error:', error);
         return { success: false, error: error.message };
     }
 });
 
-// IPC handler to launch tools from the DBS Toolbox
-ipcMain.on('launch-tool', async (event, { path: toolPath, name }) => {
-  try {
-    log.info(`Launching tool: ${name} (${toolPath})`);
-    
-    // Ensure we're using the correct path for production
-    let finalPath = toolPath;
-    if (app.isPackaged) {
-      // In production, ensure we're using the app.asar.unpacked directory
-      finalPath = toolPath.replace('app.asar', 'app.asar.unpacked');
-      log.info(`Adjusted path for production: ${finalPath}`);
-    }
-    
-    // Normalize the path to handle any path separators
-    const normalizedPath = path.normalize(finalPath);
-    log.info(`Normalized tool path: ${normalizedPath}`);
-    
-    // Check if the tool exists
-    if (!fs.existsSync(normalizedPath)) {
-      const errorMsg = `Tool not found at path: ${normalizedPath}`;
-      log.error(errorMsg);
-      throw new Error(errorMsg);
-    }
-    
-    log.info(`File exists, attempting to launch: ${normalizedPath}`);
-    
-    // Use shell.openPath for better Windows compatibility
-    const { shell } = require('electron');
-    const result = await shell.openPath(normalizedPath);
-    
-    if (result) {
-      // If shell.openPath returns a non-empty string, it means there was an error
-      throw new Error(`Failed to launch tool: ${result}`);
-    }
-    
-    log.info(`Successfully requested launch of ${name}`);
-    
-    // Send success notification to renderer
-    if (mainWindow) {
-      mainWindow.webContents.send('tool-launched', { 
-        success: true, 
-        name,
-        message: `${name} launched successfully`
-      });
-    }
-  } catch (error) {
-    log.error(`Error launching tool ${name}:`, error);
-    
-    // Send error notification to renderer
-    if (mainWindow) {
-      mainWindow.webContents.send('tool-error', { 
-        name,
-        error: error.message 
-      });
-    }
-  }
-});
+// DBS Toolbox. Launches are chosen by tool id in the main process, after the
+// organisation password has been checked outside the renderer.
+require('./toolbox-service').createToolboxService({
+  ipcMain,
+  app,
+  shell: require('electron').shell,
+  clipboard: require('electron').clipboard,
+  localLiveTest: LOCAL_LIVE_TEST,
+  apiBase: STAGING_PREVIEW ? 'https://europe-west1-dbs360-stage-dc9e0edc.cloudfunctions.net' : undefined,
+  localPolicyFile: path.join(__dirname, 'toolbox-local-policy.json'),
+  appRoot: __dirname
+}).register();
 
 // Add this near other IPC handlers, maybe after the 'get-system-info' handler
 ipcMain.handle('get-tools-list', async () => {
@@ -1870,7 +1846,21 @@ function setupRemoteSupportHandler() {
   ipcMain.removeHandler('launch-remote-support');
 
   // Add new handler - accepts optional password, launches exe, and returns ID
-  ipcMain.handle('launch-remote-support', async (event, password) => launchRemoteSupportApp(password));
+  ipcMain.handle('launch-remote-support', async (event, password) => {
+    try {
+      const chosen = remoteSupportFlowRef ? await remoteSupportFlowRef.launchChosen() : null;
+      if (chosen) return chosen;
+    } catch (e) {
+      console.warn('[remote-flow] chosen app launch failed:', e && e.message);
+      const provider = remoteSupportFlowRef && remoteSupportFlowRef.currentProvider ? remoteSupportFlowRef.currentProvider() : 'rustdesk';
+      if (provider !== 'rustdesk') {
+        const appName = remoteSupportFlowRef.currentAppName ? remoteSupportFlowRef.currentAppName() : provider;
+        return { success: false, provider, appName, remoteId: null, password: null, error: 'Could not start ' + appName + ': ' + (e && e.message) };
+      }
+    }
+    const rustdeskResult = await launchRemoteSupportApp(password);
+    return rustdeskResult && typeof rustdeskResult === 'object' ? { ...rustdeskResult, provider: 'rustdesk', appName: 'RustDesk' } : rustdeskResult;
+  });
 
   isRemoteSupportHandlerInitialized = true;
   console.log('Remote Support handler initialized successfully');
@@ -1899,13 +1889,14 @@ function createWindow(startInTray = false) {
     minWidth: 380,
     minHeight: 700, // Minimum height for smaller screens
     show: !startInTray,
-    title: `DBS Support Desk v${version}`,
+    title: `DBS360 Support${STAGING_PREVIEW ? ' - Staging Preview' : LOCAL_LIVE_TEST ? ' - Local Live Test' : ''} v${version}`,
     webPreferences: {
-      nodeIntegration: true,
-      contextIsolation: false,
-      enableRemoteModule: true,
+      preload: path.join(__dirname, 'local-live-preload.js'),
+      sandbox: true,
+      nodeIntegration: false,
+      contextIsolation: true,
       spellcheck: true,
-      webviewTag: true,
+      webviewTag: false,
       contextMenu: true,
       webSecurity: true
     },
@@ -1919,33 +1910,17 @@ function createWindow(startInTray = false) {
     titleBarOverlay: false
   });
 
+  installRendererPolicy(mainWindow.webContents.session, mainWindow.webContents, __dirname);
+
   // Load the index.html file
-  mainWindow.loadFile('index.html');
+  mainWindow.loadFile(path.join(__dirname, 'index.html'));
 
   // Show the window when it's ready
   mainWindow.once('ready-to-show', () => {
     console.log('Window is ready');
     // Set the version in the title bar
-    mainWindow.setTitle(`DBS Support Desk v${version}`);
+    mainWindow.setTitle(`DBS360 Support${STAGING_PREVIEW ? ' - Staging Preview' : LOCAL_LIVE_TEST ? ' - Local Live Test' : ''} v${version}`);
     
-    // Ensure content is properly sized
-    mainWindow.webContents.on('did-finish-load', () => {
-      // Add some CSS to ensure proper spacing
-      mainWindow.webContents.insertCSS(`
-        body {
-          padding: 15px;
-          margin: 0;
-          box-sizing: border-box;
-        }
-        .form-container {
-          max-width: 100%;
-          box-sizing: border-box;
-        }
-        .form-group {
-          margin-bottom: 15px;
-        }
-      `);
-    });
   });
 
   // Handle window close event (minimize to tray instead of quitting)
@@ -2028,10 +2003,12 @@ function createWindow(startInTray = false) {
   });
 
   // Open external links in the default browser
-  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    shell.openExternal(url);
-    return { action: 'deny' };
-  });
+  if (!LOCAL_LIVE_TEST) {
+    mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+      shell.openExternal(url);
+      return { action: 'deny' };
+    });
+  }
 
   // Enable DevTools in development
   if (process.env.NODE_ENV === 'development') {
@@ -2375,12 +2352,17 @@ function setupAutoUpdater() {
 
 // IPC handler for manual update check
 ipcMain.on('check-for-updates', () => {
+  if (LOCAL_LIVE_TEST) {
+    if (mainWindow) mainWindow.webContents.send('update-error', 'Updates are disabled in the local live test.');
+    return;
+  }
   log.info('Manual update check requested');
   checkForUpdates(true);
 });
 
 // IPC handler for manual download and install
 ipcMain.handle('download-and-install-update', async () => {
+  if (LOCAL_LIVE_TEST || STAGING_PREVIEW) return { success: false, error: 'Updates are disabled in this preview.' };
   try {
     if (PLATFORM_CONFIG.isMac) {
       // Custom unsigned-build update: download → verify → swap .app → relaunch
@@ -2489,39 +2471,20 @@ ipcMain.on('force-close-app', () => {
 });
 
 // IPC handler for restarting the app
-ipcMain.on('restart-app', async () => {
+ipcMain.on('restart-app', () => {
+  if (LOCAL_LIVE_TEST) {
+    log.warn('Update installation is disabled in the local live test.');
+    return;
+  }
   log.info('Preparing to restart app for update...');
-  
+
   try {
-    // Close all windows
-    const windows = BrowserWindow.getAllWindows();
-    for (const window of windows) {
-      window.removeAllListeners('close');
-      window.close();
-    }
-    
-    // Give some time for windows to close
-    await new Promise(resolve => setTimeout(resolve, 1000));
-    
-    // Force quit the app
-    log.info('Calling quitAndInstall...');
-    
-    // First try the normal way
-    const success = autoUpdater.quitAndInstall(false, true);
-    
-    // If that fails, force close after a delay
-    if (!success) {
-      log.warn('quitAndInstall returned false, forcing close...');
-      setTimeout(() => {
-        app.exit(0);
-      }, 1000);
-    }
-    
+    autoUpdater.quitAndInstall(false, true);
   } catch (error) {
     log.error('Error during restart:', error);
-    // If we get here, try the forceful approach
-    app.exit(0);
-    process.exit(0);
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('update-error', error.message);
+    }
   }
 });
 
@@ -2546,23 +2509,9 @@ systemPreferences.on('updated', (event, change) => {
 });
 
 // Handle before-quit event
-app.on('before-quit', (e) => {
+app.on('before-quit', () => {
   log.info('App is about to quit...');
-  // Prevent the default quit behavior to ensure our cleanup runs
-  e.preventDefault();
-  
-  // Close all windows
-  const windows = BrowserWindow.getAllWindows();
-  for (const window of windows) {
-    if (!window.isDestroyed()) {
-      window.destroy();
-    }
-  }
-  
-  // Force quit after a short delay
-  setTimeout(() => {
-    app.exit(0);
-  }, 1000);
+  isAppQuitting = true;
 });
 
 // Auto-update error handler
@@ -2594,7 +2543,7 @@ function updateTrayReadiness(mode, running) {
     : mode === 'paused' ? 'Automatic launches paused'
     : running ? 'Remote Support client running'
     : mode === 'ready' ? 'Always Ready - waiting for client' : 'Remote Support on demand';
-  tray.setToolTip(`DBS Support Desk v${app.getVersion()}\n${status}`);
+  tray.setToolTip(`DBS360 Support v${app.getVersion()}\n${status}`);
 }
 
 // Create and configure the system tray icon and context menu
@@ -2642,7 +2591,7 @@ function createSystemTray() {
     tray = new Tray(trayIcon);
     
     // Set the tooltip
-    tray.setToolTip(`DBS Support Desk v${app.getVersion()}`);
+    tray.setToolTip(`DBS360 Support v${app.getVersion()}`);
     
     // Handle click events
     tray.on('click', () => {
@@ -2659,12 +2608,12 @@ function createSystemTray() {
     // Create and set context menu
     const contextMenu = Menu.buildFromTemplate([
       {
-        label: `DBS Support Desk v${app.getVersion()}`,
+        label: `DBS360 Support v${app.getVersion()}`,
         enabled: false
       },
       { type: 'separator' },
       {
-        label: 'Show DBS Support Desk',
+        label: 'Show DBS360 Support',
         click: showSupportDesk
       },
       {
@@ -2859,10 +2808,22 @@ app.whenReady().then(() => {
   
   // Set up other handlers
   setupRemoteSupportHandler();
-  setupAutoUpdater();
+  if (!LOCAL_LIVE_TEST && !STAGING_PREVIEW) setupAutoUpdater();
 
+  // Remote support flow: follow the organisation's chosen remote support app.
+  const remoteSupportFlow = createRemoteSupportFlow({
+
+    app,
+    log,
+    getRustdeskId: null,
+    rustdeskConfigName: () => remoteSupportFlowConfigName()
+  });
+  remoteSupportFlowRef = remoteSupportFlow;
+  detectRemoteSupportInnerName().catch(() => {});
   // EduDesk360 device agent (enrolment + heartbeat)
   deviceAgent.init({
+    allowLiveAgent: true,
+    remoteFlow: remoteSupportFlow,
     onReadiness: updateTrayReadiness,
     getRemoteId: async () => {
       try {
@@ -2891,12 +2852,16 @@ app.whenReady().then(() => {
       return result.response === 0;
     },
     launchRemote: async () => {
+      if (remoteSupportFlowRef) {
+        const chosen = await remoteSupportFlowRef.launchChosen().catch(() => null);
+        if (chosen) return;
+      }
       if (!await isRemoteSupportRunning()) await launchRemoteSupportApp(null);
     }
   });
   
   // A development run must not replace the installed widget's login item.
-  if (app.isPackaged) {
+  if (app.isPackaged && !LOCAL_LIVE_TEST && !STAGING_PREVIEW) {
     enableAutoStart().then(enabled => {
       if (!enabled) console.warn('Could not configure auto-start');
     });
@@ -2906,6 +2871,10 @@ app.whenReady().then(() => {
   console.log('App initialization complete');
 }).catch(error => {
   console.error('Error during app initialization:', error);
+  if (LOCAL_LIVE_TEST || STAGING_PREVIEW) {
+    dialog.showErrorBox('Local live test could not start', error.message);
+    app.exit(1);
+  }
 });
 
 // Update window and auto-start behavior to show window on startup and ensure proper auto-start configuration

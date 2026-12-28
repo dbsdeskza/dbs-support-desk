@@ -5,3 +5,7 @@ dist/
 .DS_Store
 fns-support-desk.git/
 tools/dbs-utilities/remote support/
+
+# Local scratch / verification artifacts
+.verify/
+*.bak-*
