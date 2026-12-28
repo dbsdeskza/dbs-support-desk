@@ -359,6 +359,14 @@ async function main() {
     }
 
     const sha = run('git', ['rev-parse', 'HEAD'], true);
+
+    // Optionally refresh the bundled DBS Connect end-user client from the
+    // latest dbs-connect release before building, so the installer carries it.
+    if ((await ask('Refresh bundled DBS Connect client from the latest dbs-connect release? (y/N): ')).toLowerCase() === 'y') {
+      const fetch = spawnSync(process.execPath, [path.join(root, 'scripts', 'fetch-dbs-connect.js')], { stdio: 'inherit' });
+      if (fetch.status !== 0) throw new Error('DBS Connect fetch failed — fix it or rerun and answer N to bundle the existing copy.');
+    }
+
     await prepareDraftTag(run, ask, version, sha);
     await buildAndPublish({ root, run, ask, version, sha, sleep: ms => new Promise(resolve => setTimeout(resolve, ms)) });
   } catch (error) {
