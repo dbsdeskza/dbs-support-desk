@@ -24,6 +24,7 @@ function createSupportBrandingUi({ document, invoke }) {
     tagline.textContent = '';
     document.title = 'Support';
     document.documentElement.removeAttribute('data-brand-accent');
+    try { delete window.__supportBrandName; } catch (e) { window.__supportBrandName = undefined; }
   }
 
   function clear() {
@@ -38,6 +39,7 @@ function createSupportBrandingUi({ document, invoke }) {
     name.textContent = branding.displayName;
     tagline.textContent = branding.tagline;
     document.title = branding.displayName;
+    window.__supportBrandName = branding.displayName;
     if (VALID_ACCENTS.includes(branding.accent)) {
       document.documentElement.setAttribute('data-brand-accent', branding.accent);
     } else {

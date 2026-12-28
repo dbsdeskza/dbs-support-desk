@@ -1,3 +1,7 @@
+function supportBrandName() { return (typeof window !== 'undefined' && window.__supportBrandName) || ''; }
+function supportAgentPhrase() { const n = supportBrandName(); return n ? 'a ' + n + ' support agent' : 'a support agent'; }
+function submittedToPhrase() { const n = supportBrandName(); return n ? 'Your ticket has been submitted to ' + n + '.' : 'Your ticket has been submitted.'; }
+function reviewPhrase() { const n = supportBrandName(); return n ? 'A ' + n + ' support agent will review your request and revert shortly.' : 'A support agent will review your request and revert shortly.'; }
 const isDemoWidget = !window.localLiveWidget;
 const isStagingPreview = window.dbs360StagingPreview === true;
 const demoCalls = {
@@ -185,7 +189,7 @@ document.addEventListener('DOMContentLoaded', () => {
             modal.style.alignItems = 'center';
             modal.style.zIndex = '2000';
             modal.innerHTML = `
-                <div style="background: #fff; padding: 24px 32px; border-radius: 10px; box-shadow: 0 2px 12px rgba(0,0,0,0.15); min-width: 300px; text-align: center;">
+                <div style="background: #fff; color: #212529; padding: 24px 32px; border-radius: 10px; box-shadow: 0 2px 12px rgba(0,0,0,0.15); min-width: 300px; text-align: center;">
                     <div style="font-size: 1.2em; margin-bottom: 12px;">Sending ticket...</div>
                     <div class="progress" style="height: 18px; margin-bottom: 4px;">
                         <div class="progress-bar progress-bar-striped progress-bar-animated" style="width: 100%; background: #2ecc71; height: 100%;"></div>
@@ -219,15 +223,15 @@ document.addEventListener('DOMContentLoaded', () => {
             modal.style.alignItems = 'center';
             modal.style.zIndex = '3000';
             modal.innerHTML = `
-                <div style="background:#fff;padding:24px 32px;border-radius:10px;box-shadow:0 2px 12px rgba(0,0,0,0.15);min-width:300px;max-width:400px;text-align:center;">
+                <div style="background:#fff;color:#212529;padding:24px 32px;border-radius:10px;box-shadow:0 2px 12px rgba(0,0,0,0.15);min-width:300px;max-width:400px;text-align:center;">
                     <div style="font-size:1.2em;margin-bottom:8px;">Remote Support</div>
                     <p style="margin-bottom:12px;">Include remote access in this ticket? Your support ID and password will be emailed to support. The password does not expire automatically. Choose No to submit without sharing access.</p>
                     <div style="background:#fff3cd;border:1px solid #ffc107;border-radius:6px;padding:10px;margin-bottom:16px;text-align:left;font-size:0.85em;color:#856404;">
-                        <strong>⚠️ Please note:</strong> By opening a remote support session, a DBS Technology support agent will be able to see and control your screen. Please close any confidential or sensitive documents, emails, or applications before proceeding.
+                        <strong>⚠️ Please note:</strong> By opening a remote support session, ${supportAgentPhrase()} will be able to see and control your screen. Please close any confidential or sensitive documents, emails, or applications before proceeding.
                     </div>
                     <div style="display:flex;gap:10px;justify-content:center;">
-                        <button id="rs-yes" class="btn btn-primary">Yes, launch Remote Support</button>
-                        <button id="rs-no" class="btn btn-outline-secondary">No, just submit ticket</button>
+                        <button id="rs-yes" class="btn btn-primary" style="background:#0d6efd;color:#fff;border:none;padding:8px 14px;border-radius:6px;">Yes, launch Remote Support</button>
+                        <button id="rs-no" class="btn btn-outline-secondary" style="background:#fff;color:#212529;border:1px solid #6c757d;padding:8px 14px;border-radius:6px;">No, just submit ticket</button>
                     </div>
                 </div>
             `;
@@ -261,7 +265,7 @@ document.addEventListener('DOMContentLoaded', () => {
             modal.style.alignItems = 'center';
             modal.style.zIndex = '3000';
             modal.innerHTML = `
-                <div style="background:#fff;padding:24px 32px;border-radius:10px;box-shadow:0 2px 12px rgba(0,0,0,0.15);min-width:300px;text-align:center;">
+                <div style="background:#fff;color:#212529;padding:24px 32px;border-radius:10px;box-shadow:0 2px 12px rgba(0,0,0,0.15);min-width:300px;text-align:center;">
                     <div style="font-size:1.1em;margin-bottom:12px;">Launching Remote Support...</div>
                     <div class="progress" style="height:18px;margin-bottom:4px;">
                         <div class="progress-bar progress-bar-striped progress-bar-animated" style="width:100%;background:#2ecc71;height:100%;"></div>
@@ -388,7 +392,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     ticketStatus.innerHTML = `
                         <div style="color: green; border: 1px solid green; padding: 10px;">
                             <strong>Ticket Submitted Successfully!</strong>
-                            <p>A DBS Technology support agent will review your request and revert shortly.</p>
+                            <p>${reviewPhrase()}</p>
                         </div>`;
                 }
                 // Reset form but keep the saved data
@@ -690,7 +694,7 @@ function showTicketConfirmation() {
     confirmationContainer.className = 'ticket-confirmation alert alert-success text-center';
     confirmationContainer.innerHTML = `
         <strong>Ticket Submitted Successfully!</strong>
-        <p>Your ticket has been submitted to DBS Technology. Our team will review it shortly. Thank you for reaching out!</p>
+        <p>${submittedToPhrase()} Our team will review it shortly. Thank you for reaching out!</p>
         <button id="ticket-confirmation-ok" class="btn btn-primary mt-2">OK</button>
     `;
     
@@ -704,6 +708,8 @@ function showTicketConfirmation() {
     confirmationContainer.style.maxWidth = '400px';
     confirmationContainer.style.padding = '20px';
     confirmationContainer.style.boxShadow = '0 4px 6px rgba(0,0,0,0.1)';
+    confirmationContainer.style.color = '#155724';
+    confirmationContainer.style.backgroundColor = '#d4edda';
     
     // Add to document body
     document.body.appendChild(confirmationContainer);
