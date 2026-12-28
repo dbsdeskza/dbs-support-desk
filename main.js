@@ -55,6 +55,10 @@ const PLATFORM_CONFIG = {
 // Remote Support executable name in tools/dbs-utilities
 const REMOTE_SUPPORT_EXE = 'dbs-tech-quickremotehelp.exe';
 
+// DBS Connect end-user client (customised open-source RustDesk build),
+// bundled alongside the RustDesk QS client in tools/dbs-utilities.
+const DBS_CONNECT_EXE = 'DBSConnect.exe';
+
 // Name of the bundled RustDesk client's config folder (inner executable name on Windows).
 let remoteSupportInnerNameCache = null;
 async function detectRemoteSupportInnerName() {
@@ -1432,6 +1436,14 @@ function generateRemoteSupportPassword() {
 }
 
 // Get the remote support executable path
+function getDbsConnectExePath() {
+  const appPath = app.getAppPath();
+  if (app.isPackaged) {
+    return path.join(appPath.replace('app.asar', 'app.asar.unpacked'), 'tools', 'dbs-utilities', DBS_CONNECT_EXE);
+  }
+  return path.join(__dirname, 'tools', 'dbs-utilities', DBS_CONNECT_EXE);
+}
+
 function getRemoteSupportExePath() {
   if (app.isPackaged) {
     const appPath = process.resourcesPath;
@@ -1730,6 +1742,38 @@ async function isRemoteSupportRunning() {
 
 // Shared launch body — used by the IPC handler AND the device-agent's
 // remote-wake command. Accepts optional password; 'generate' randomizes.
+
+// Launch the bundled DBS Connect end-user client. Unlike the RustDesk QS path
+// there is no password machinery: the end-user build is click-to-accept, so
+// launching means opening the app, reading its ID for the ticket, and the
+// customer clicks Accept when the technician connects.
+async function launchDbsConnectApp() {
+  console.log('DBS Connect launch handler called');
+  const launchPath = getDbsConnectExePath();
+  if (!fs.existsSync(launchPath)) {
+    return { success: false, provider: 'dbsconnect', appName: 'DBS Connect', remoteId: null, password: null,
+      error: 'DBS Connect is not bundled in this installation yet. Ask your support team for the DBS Connect download.' };
+  }
+  const result = await shell.openPath(launchPath);
+  if (result) {
+    return { success: false, provider: 'dbsconnect', appName: 'DBS Connect', remoteId: null, password: null,
+      error: 'Could not start DBS Connect: ' + result };
+  }
+  console.log('Waiting for DBS Connect to initialize before reading ID...');
+  await new Promise(resolve => setTimeout(resolve, 5000));
+  let remoteId = null;
+  for (let i = 0; i < 3; i++) {
+    try { remoteId = await getRemoteSupportId(launchPath); break; }
+    catch (err) {
+      console.warn(`Attempt ${i + 1} to get DBS Connect ID failed:`, err.message);
+      if (i < 2) await new Promise(resolve => setTimeout(resolve, 3000));
+    }
+  }
+  return { success: true, provider: 'dbsconnect', appName: 'DBS Connect', remoteId, password: null,
+    passwordNote: 'When your support team connects, click Accept in the DBS Connect window.',
+    warning: remoteId ? undefined : 'DBS Connect launched but its ID could not be read yet' };
+}
+
 async function launchRemoteSupportApp(password) {
   console.log('Remote Support launch handler called');
 
@@ -1858,6 +1902,8 @@ function setupRemoteSupportHandler() {
         return { success: false, provider, appName, remoteId: null, password: null, error: 'Could not start ' + appName + ': ' + (e && e.message) };
       }
     }
+    const providerNow = remoteSupportFlowRef && remoteSupportFlowRef.currentProvider ? remoteSupportFlowRef.currentProvider() : 'rustdesk';
+    if (providerNow === 'dbsconnect') return await launchDbsConnectApp();
     const rustdeskResult = await launchRemoteSupportApp(password);
     return rustdeskResult && typeof rustdeskResult === 'object' ? { ...rustdeskResult, provider: 'rustdesk', appName: 'RustDesk' } : rustdeskResult;
   });
@@ -2816,6 +2862,13 @@ app.whenReady().then(() => {
     app,
     log,
     getRustdeskId: null,
+    getDbsConnectId: () => {
+      try {
+        const p = getDbsConnectExePath();
+        if (!p || !fs.existsSync(p)) return null;
+        return getRemoteSupportId(p).catch(() => null);
+      } catch { return null; }
+    },
     rustdeskConfigName: () => remoteSupportFlowConfigName()
   });
   remoteSupportFlowRef = remoteSupportFlow;
@@ -2856,6 +2909,8 @@ app.whenReady().then(() => {
         const chosen = await remoteSupportFlowRef.launchChosen().catch(() => null);
         if (chosen) return;
       }
+      const wakeProvider = remoteSupportFlowRef && remoteSupportFlowRef.currentProvider ? remoteSupportFlowRef.currentProvider() : 'rustdesk';
+      if (wakeProvider === 'dbsconnect') { await launchDbsConnectApp(); return; }
       if (!await isRemoteSupportRunning()) await launchRemoteSupportApp(null);
     }
   });

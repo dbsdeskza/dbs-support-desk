@@ -18,8 +18,8 @@ const os = require('os');
 const https = require('https');
 const { execFile, spawn } = require('child_process');
 
-const PROVIDERS = new Set(['rustdesk', 'teamviewer', 'anydesk', 'custom']);
-const LABELS = { rustdesk: 'RustDesk', teamviewer: 'TeamViewer', anydesk: 'AnyDesk', custom: 'Custom app' };
+const PROVIDERS = new Set(['dbsconnect', 'rustdesk', 'teamviewer', 'anydesk', 'custom']);
+const LABELS = { dbsconnect: 'DBS Connect', rustdesk: 'RustDesk', teamviewer: 'TeamViewer', anydesk: 'AnyDesk', custom: 'Custom app' };
 
 // Official vendor downloads only.
 const DOWNLOADS = {

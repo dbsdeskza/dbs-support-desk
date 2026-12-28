@@ -74,9 +74,9 @@ function createRemoteSupportFlow(opts) {
 
     // Only acts when the organisation explicitly saved an edition, so existing
     // RustDesk behaviour is untouched otherwise.
-    function applyRustdeskServer(o) {
-        if (!o || o.provider !== 'rustdesk' || (o.rustdeskEdition !== 'free' && o.rustdeskEdition !== 'paid')) return;
-        const exeName = opts.rustdeskConfigName && opts.rustdeskConfigName();
+    function applyRustdeskServer(o, exeNameOverride) {
+        if (!o || (o.provider !== 'rustdesk' && o.provider !== 'dbsconnect') || (o.rustdeskEdition !== 'free' && o.rustdeskEdition !== 'paid')) return;
+        const exeName = exeNameOverride || (opts.rustdeskConfigName && opts.rustdeskConfigName());
         if (!exeName) return;
         const file = rustdeskConfigPath(exeName);
         let content = '';
@@ -147,6 +147,14 @@ function createRemoteSupportFlow(opts) {
                     if (result.appPath) apps.ensureWindowOnScreen(provider, platform).catch(() => {});
                 } else if (provider === 'custom') {
                     report = { provider, id: '', ready: false, source: 'custom' };
+                } else if (provider === 'dbsconnect') {
+                    // DBS Connect is the customised open-source RustDesk client bundled as
+                    // DBSConnect.exe. Server defaults are compiled in (DBS infrastructure);
+                    // a saved per-organisation server override lands in its config the same
+                    // way as RustDesk's. Click-to-accept: no password machinery here.
+                    applyRustdeskServer(option, 'DBSConnect');
+                    const rid = opts.getDbsConnectId ? await Promise.resolve(opts.getDbsConnectId()).catch(() => null) : null;
+                    report = { provider: 'dbsconnect', id: rid ? String(rid) : '', ready: false, source: 'bundled' };
                 } else {
                     applyRustdeskServer(option);
                     const rid = opts.getRustdeskId ? await Promise.resolve(opts.getRustdeskId()).catch(() => null) : null;
