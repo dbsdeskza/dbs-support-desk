@@ -6,6 +6,7 @@ dist/
 fns-support-desk.git/
 tools/dbs-utilities/remote support/
 tools/dbs-utilities/DBSConnect.exe
+tools/dbs-utilities/DBSConnect-unsigned-*.dmg
 
 # Local scratch / verification artifacts
 .verify/

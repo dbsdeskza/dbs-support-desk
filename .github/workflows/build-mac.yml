@@ -28,6 +28,12 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: gh release download v0.0.0-build-assets --pattern "*.dmg" --dir tools/dbs-utilities --clobber
 
+      - name: Fetch bundled DBS Connect macOS dmgs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release download --repo dbsdeskza/dbs-connect --pattern "DBSConnect-unsigned-*.dmg" --dir tools/dbs-utilities --clobber || echo "No macOS DBS Connect DMG published yet; continuing without it."
+
       # Builds dmg + zip (x64 + arm64) + latest-mac.yml. electron-builder's
       # own publish refuses to touch releases older than 2h, so upload
       # explicitly with gh (clobber = safe re-runs on the same version).

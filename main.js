@@ -58,6 +58,10 @@ const REMOTE_SUPPORT_EXE = 'dbs-tech-quickremotehelp.exe';
 // DBS Connect end-user client (customised open-source RustDesk build),
 // bundled alongside the RustDesk QS client in tools/dbs-utilities.
 const DBS_CONNECT_EXE = 'DBSConnect.exe';
+const DBS_CONNECT_DMG = {
+  arm64: 'DBSConnect-unsigned-arm64.dmg',
+  x64: 'DBSConnect-unsigned-x86_64.dmg'
+};
 
 // Name of the bundled RustDesk client's config folder (inner executable name on Windows).
 let remoteSupportInnerNameCache = null;
@@ -1743,18 +1747,82 @@ async function isRemoteSupportRunning() {
 // Shared launch body — used by the IPC handler AND the device-agent's
 // remote-wake command. Accepts optional password; 'generate' randomizes.
 
+function getDbsConnectDmgPath() {
+  const dmgName = DBS_CONNECT_DMG[process.arch] || DBS_CONNECT_DMG.arm64;
+  const baseDir = app.isPackaged
+    ? path.join(process.resourcesPath, 'tools', 'dbs-utilities')
+    : path.join(__dirname, 'tools', 'dbs-utilities');
+  return path.join(baseDir, dmgName);
+}
+
+async function ensureDbsConnectMacApp() {
+  const { execSync } = require('child_process');
+  const destDir = path.join(app.getPath('userData'), 'dbs-connect');
+  if (!fs.existsSync(destDir)) fs.mkdirSync(destDir, { recursive: true });
+
+  const existing = fs.readdirSync(destDir).find(f => f.endsWith('.app'));
+  if (existing) {
+    const appPath = path.join(destDir, existing);
+    const binaryPath = getAppBundleBinaryPath(appPath);
+    if (binaryPath) return { appPath, binaryPath };
+  }
+
+  const dmgPath = getDbsConnectDmgPath();
+  if (!fs.existsSync(dmgPath)) return null;
+
+  try { execSync(`xattr -d com.apple.quarantine "${dmgPath}"`); } catch {}
+  const mountPoint = path.join(app.getPath('userData'), 'dbs-connect-mount');
+  try { execSync(`hdiutil detach "${mountPoint}" -quiet`); } catch {}
+  if (!fs.existsSync(mountPoint)) fs.mkdirSync(mountPoint, { recursive: true });
+  execSync(`hdiutil attach "${dmgPath}" -nobrowse -readonly -mountpoint "${mountPoint}"`);
+
+  try {
+    const appBundle = fs.readdirSync(mountPoint).find(f => f.endsWith('.app'));
+    if (!appBundle) throw new Error('No .app bundle found inside DBS Connect DMG');
+    execSync(`cp -R "${path.join(mountPoint, appBundle)}" "${destDir}/"`);
+  } finally {
+    try { execSync(`hdiutil detach "${mountPoint}" -quiet`); } catch {}
+  }
+
+  const extracted = fs.readdirSync(destDir).find(f => f.endsWith('.app'));
+  if (!extracted) throw new Error('Failed to extract DBS Connect app bundle from DMG');
+  const appPath = path.join(destDir, extracted);
+  try { execSync(`xattr -cr "${appPath}"`); } catch {}
+  const binaryPath = getAppBundleBinaryPath(appPath);
+  if (!binaryPath) throw new Error('Could not determine DBS Connect executable inside app bundle');
+  try { execSync(`chmod +x "${binaryPath}"`); } catch {}
+  return { appPath, binaryPath };
+}
+
 // Launch the bundled DBS Connect end-user client. Unlike the RustDesk QS path
 // there is no password machinery: the end-user build is click-to-accept, so
 // launching means opening the app, reading its ID for the ticket, and the
 // customer clicks Accept when the technician connects.
 async function launchDbsConnectApp() {
   console.log('DBS Connect launch handler called');
-  const launchPath = getDbsConnectExePath();
-  if (!fs.existsSync(launchPath)) {
-    return { success: false, provider: 'dbsconnect', appName: 'DBS Connect', remoteId: null, password: null,
-      error: 'DBS Connect is not bundled in this installation yet. Ask your support team for the DBS Connect download.' };
+  let openTarget;
+  let idBinaryPath;
+  if (PLATFORM_CONFIG.isMac) {
+    let macApp;
+    try { macApp = await ensureDbsConnectMacApp(); } catch (err) {
+      return { success: false, provider: 'dbsconnect', appName: 'DBS Connect', remoteId: null, password: null,
+        error: 'Could not prepare DBS Connect on macOS: ' + err.message };
+    }
+    if (!macApp) {
+      return { success: false, provider: 'dbsconnect', appName: 'DBS Connect', remoteId: null, password: null,
+        error: 'DBS Connect for macOS is not bundled in this installation yet. Ask your support team for the DBS Connect download.' };
+    }
+    openTarget = macApp.appPath;
+    idBinaryPath = macApp.binaryPath;
+  } else {
+    openTarget = getDbsConnectExePath();
+    idBinaryPath = openTarget;
+    if (!fs.existsSync(openTarget)) {
+      return { success: false, provider: 'dbsconnect', appName: 'DBS Connect', remoteId: null, password: null,
+        error: 'DBS Connect is not bundled in this installation yet. Ask your support team for the DBS Connect download.' };
+    }
   }
-  const result = await shell.openPath(launchPath);
+  const result = await shell.openPath(openTarget);
   if (result) {
     return { success: false, provider: 'dbsconnect', appName: 'DBS Connect', remoteId: null, password: null,
       error: 'Could not start DBS Connect: ' + result };
@@ -1763,7 +1831,7 @@ async function launchDbsConnectApp() {
   await new Promise(resolve => setTimeout(resolve, 5000));
   let remoteId = null;
   for (let i = 0; i < 3; i++) {
-    try { remoteId = await getRemoteSupportId(launchPath); break; }
+    try { remoteId = await getRemoteSupportId(idBinaryPath); break; }
     catch (err) {
       console.warn(`Attempt ${i + 1} to get DBS Connect ID failed:`, err.message);
       if (i < 2) await new Promise(resolve => setTimeout(resolve, 3000));
