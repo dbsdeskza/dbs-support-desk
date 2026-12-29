@@ -45,6 +45,7 @@ let isRemoteRunning = null;      // injected: () => Promise<bool> — QS up?
 let launchRemote = null;         // injected: () => Promise — start the QS
 let confirmReady;
 let onReadiness = () => {};
+let onBranding = () => {};
 let heartbeatTimer = null;
 let pollTimer = null;
 let sampleTimer, wakeTimer, monitoring, inventorySent, lastPoll, lastStatus, pendingStart;
@@ -573,6 +574,7 @@ async function offerReady(deviceId) {
 function stopLoop() {
   supportLinks.clear();
   supportBranding.clear();
+  onBranding(null);
   onReadiness(null, null);
   clearTimeout(wakeTimer);
   clearInterval(sampleTimer);
@@ -618,6 +620,7 @@ function init(opts) {
   launchRemote = opts && opts.launchRemote;
   confirmReady = opts.confirmReady;
   onReadiness = opts.onReadiness || onReadiness;
+  onBranding = opts.onBranding || onBranding;
 
   ipcMain.handle('ticket-device-context', () => {
     if (!loadDevice()) return null;
@@ -658,10 +661,17 @@ function init(opts) {
     return enroll(code);
   });
   ipcMain.handle('agent-support-branding-get', async () => {
-    try { return { success: true, branding: await supportBranding.get() }; }
+    try {
+      const branding = await supportBranding.get();
+      try { onBranding(branding); } catch (_) {}
+      return { success: true, branding };
+    }
     catch (error) { return { success: false, error: error.message }; }
   });
-  ipcMain.handle('agent-support-branding-clear', () => { supportBranding.clear(); });
+  ipcMain.handle('agent-support-branding-clear', () => {
+    supportBranding.clear();
+    try { onBranding(null); } catch (_) {}
+  });
   ipcMain.handle('agent-support-links-list', async () => {
     try { return { success: true, ...(await supportLinks.list()) }; }
     catch (error) { return { success: false, error: error.message }; }

@@ -724,57 +724,8 @@ function showTicketConfirmation() {
 // Update status element
 const updateStatus = document.getElementById('update-status');
 
-// Display app version
-function displayAppVersion() {
-  const versionElement = document.getElementById('version-display');
-  if (versionElement) {
-    // Get version from package.json (set in main.js)
-    const version = window.appVersion || '1.0.5';
-    
-    // Clear any existing content and styles
-    versionElement.innerHTML = '';
-    versionElement.removeAttribute('style');
-    
-    // Style the container
-    versionElement.style.position = 'fixed';
-    versionElement.style.bottom = '10px';
-    versionElement.style.left = '10px';
-    versionElement.style.zIndex = '1000';
-    versionElement.style.pointerEvents = 'none';
-    
-    // Create and style the version text
-    const versionText = document.createElement('span');
-    versionText.textContent = `v${version}`;
-    versionText.style.cssText = `
-      font-size: 11px;
-      font-weight: 500;
-      color: #2c3e50;
-      background: rgba(255, 255, 255, 0.8);
-      padding: 2px 8px;
-      border-radius: 10px;
-      border: 1px solid #e0e0e0;
-      box-shadow: 0 1px 3px rgba(0,0,0,0.1);
-    `;
-    
-    // Add the text to the container
-    versionElement.appendChild(versionText);
-    
-    // Ensure it's in the DOM
-    if (!versionElement.parentNode) {
-      document.body.appendChild(versionElement);
-    }
-  } else {
-    console.error('Version display element not found');
-  }
-}
-
 // Initialize app when DOM is loaded
 document.addEventListener('DOMContentLoaded', () => {
-  // Wait a moment for the main process to set the version
-  setTimeout(() => {
-    displayAppVersion();
-  }, 100);
-  
   initUpdateNotification();
   
   // Check for updates after a short delay
@@ -975,14 +926,6 @@ function updateThemeIcon(theme) {
 document.addEventListener('DOMContentLoaded', () => {
     // Initialize theme
     initTheme();
-    
-    // Set version number from package.json
-    ipcRenderer.invoke('get-app-version').then(version => {
-        const versionElement = document.getElementById('version-display');
-        if (versionElement) {
-            versionElement.textContent = `v${version}`;
-        }
-    }).catch(console.error);
     
     // Rest of your existing DOMContentLoaded code...
 });

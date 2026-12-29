@@ -2723,8 +2723,55 @@ function toggleWindow() {
   }
 }
 
-// Create application menu
-function createApplicationMenu() {
+// Create application menu (rebuilt dynamically when org branding updates)
+let lastMenuBrandingKey = '';
+function createApplicationMenu(branding) {
+  const b = (branding && typeof branding === 'object') ? branding : null;
+  const brandName = (b && typeof b.displayName === 'string' && b.displayName.trim()) ? b.displayName.trim() : 'DBS360';
+  const isDbsDefault = !b || /^dbs/i.test(brandName);
+  const websiteUrl = (b && typeof b.website === 'string' && b.website.trim()) ? b.website.trim() : '';
+  const contactUrl = (b && typeof b.contactUrl === 'string' && b.contactUrl.trim())
+    ? b.contactUrl.trim()
+    : (websiteUrl || (isDbsDefault ? 'https://dbstechnology.co.za/contact-us/' : ''));
+  const aboutUrl = (b && typeof b.aboutUrl === 'string' && b.aboutUrl.trim())
+    ? b.aboutUrl.trim()
+    : (websiteUrl || (isDbsDefault ? 'https://dbstechnology.co.za/about-dbs-technology/' : ''));
+  const key = JSON.stringify([brandName, websiteUrl, contactUrl, aboutUrl]);
+  if (key === lastMenuBrandingKey) return;
+  lastMenuBrandingKey = key;
+
+  const helpSubmenu = [];
+  if (contactUrl) {
+    helpSubmenu.push({
+      label: `Contact ${brandName}`,
+      click: async () => {
+        const { shell } = require('electron');
+        await shell.openExternal(contactUrl);
+      }
+    });
+  }
+  if (aboutUrl) {
+    helpSubmenu.push({
+      label: `About ${brandName}`,
+      click: async () => {
+        const { shell } = require('electron');
+        await shell.openExternal(aboutUrl);
+      }
+    });
+  }
+  if (websiteUrl && websiteUrl !== contactUrl && websiteUrl !== aboutUrl) {
+    helpSubmenu.push({
+      label: `${brandName} Website`,
+      click: async () => {
+        const { shell } = require('electron');
+        await shell.openExternal(websiteUrl);
+      }
+    });
+  }
+  if (!helpSubmenu.length) {
+    helpSubmenu.push({ label: `${brandName} Support`, enabled: false });
+  }
+
   const template = [
     {
       label: 'File',
@@ -2773,22 +2820,7 @@ function createApplicationMenu() {
     {
       role: 'help',
       label: 'Help',
-      submenu: [
-        {
-          label: 'Contact DBS Technology',
-          click: async () => {
-            const { shell } = require('electron')
-            await shell.openExternal('https://dbstechnology.co.za/contact-us/')
-          }
-        },
-        {
-          label: 'About DBS Technology',
-          click: async () => {
-            const { shell } = require('electron')
-            await shell.openExternal('https://dbstechnology.co.za/about-dbs-technology/')
-          }
-        }
-      ]
+      submenu: helpSubmenu
     }
   ]
 
@@ -2878,6 +2910,7 @@ app.whenReady().then(() => {
     allowLiveAgent: true,
     remoteFlow: remoteSupportFlow,
     onReadiness: updateTrayReadiness,
+    onBranding: createApplicationMenu,
     getRemoteId: async () => {
       try {
         let p;
