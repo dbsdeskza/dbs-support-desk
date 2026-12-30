@@ -1,6 +1,6 @@
 {
   "name": "dbs-support-desk",
-  "version": "4.2.4",
+  "version": "4.2.5",
   "description": "DBS Support Desk Widget",
   "main": "main.js",
   "scripts": {
