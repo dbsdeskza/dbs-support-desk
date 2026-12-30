@@ -200,7 +200,7 @@ async function prepareDraftTag(run, ask, version, sha) {
   ensureRemoteTag(run, version, sha);
 }
 
-async function buildAndPublish({ root, run, ask, version, sha, sleep, verifyPublished = verifyPublishedDownloads }) {
+async function buildAndPublish({ root, run, ask, version, sha, sleep, verifyPublished = verifyPublishedDownloads, autoPublish = false }) {
   const tag = `v${version}`;
   const releaseArgs = ['release', 'view', tag, '--repo', REPO, '--json', 'tagName,isDraft,isPrerelease,assets'];
   const draft = readJson(run, 'gh', releaseArgs);
@@ -245,10 +245,14 @@ async function buildAndPublish({ root, run, ask, version, sha, sleep, verifyPubl
   if (run('git', ['status', '--porcelain', '--untracked-files=all'], true)) {
     throw new Error('Working tree changed during the release; draft was not published');
   }
-  const answer = (await ask(`Both platforms are ready. Publish v${version} to users? (y/N): `)).toLowerCase();
-  if (answer !== 'y') {
-    console.log(`Release v${version} remains a draft. Use the resume option when ready.`);
-    return false;
+  if (!autoPublish) {
+    const answer = (await ask(`Both platforms are ready. Publish v${version} to users? (y/N): `)).toLowerCase();
+    if (answer !== 'y') {
+      console.log(`Release v${version} remains a draft. Use the resume option when ready.`);
+      return false;
+    }
+  } else {
+    console.log(`\nBoth platforms are ready. Auto-publishing v${version} to users...`);
   }
   run('gh', ['release', 'edit', tag, '--repo', REPO, '--draft=false', '--latest']);
   try {
@@ -307,6 +311,8 @@ async function main() {
     parseVersion(latestVersion);
 
     let version = current;
+    let refreshDbsConnect = false;
+    let autoPublish = false;
     if (choice !== '5') {
       version = choice === '4' ? await ask('New version (X.Y.Z): ')
         : bumpVersion(current, { '1': 'patch', '2': 'minor', '3': 'major' }[choice]);
@@ -317,18 +323,16 @@ async function main() {
         throw new Error(`Tag v${version} already exists; choose a different version`);
       }
       const notes = (await ask('Short release notes: ')) || `DBS Support Desk v${version} maintenance update`;
+      refreshDbsConnect = (await ask('Refresh bundled DBS Connect client from the latest dbs-connect release? (y/N): ')).toLowerCase() === 'y';
+      autoPublish = !/^n/i.test(await ask(`Auto-publish v${version} to users once both Windows and macOS builds pass? (Y/n): `));
       const status = run('git', ['status', '--short', '--untracked-files=all'], true);
       console.log('\nChanges to include:\n' + (status || '  (version files only)'));
       console.log('Review every file, including untracked files. Do not include secrets.');
-      console.log(`\nRelease v${version}: commit ALL changes, build Windows, build macOS on GitHub, then publish a draft.`);
+      console.log(`\nRelease v${version}: commit ALL changes, build Windows, build macOS on GitHub, then ${autoPublish ? 'publish automatically' : 'leave as draft'}.`);
       console.log('DBS360 Cloud Functions are deployed separately.');
       if ((await ask('Include these changes and proceed? (y/N): ')).toLowerCase() !== 'y') return;
       updateVersions(root, version);
-      console.log('\nFinal changes to stage:\n' + run('git', ['status', '--short', '--untracked-files=all'], true));
-      if ((await ask('Stage and commit ALL listed changes? (y/N): ')).toLowerCase() !== 'y') {
-        console.log('Cancelled; package version changes remain in the working tree.');
-        return;
-      }
+      console.log('\nRunning unattended from here — you can leave this window open.');
       run('git', ['add', '-A']);
       run('git', ['commit', '-m', `Release v${version} - ${notes}`, '-m', 'Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>']);
       run('git', ['push', 'origin', 'main']);
@@ -343,6 +347,8 @@ async function main() {
       if (draft.tagName !== `v${version}` || !draft.isDraft || draft.isPrerelease) {
         throw new Error('Resume requires the correct unpublished, non-prerelease draft');
       }
+      refreshDbsConnect = (await ask('Refresh bundled DBS Connect client from the latest dbs-connect release? (y/N): ')).toLowerCase() === 'y';
+      autoPublish = !/^n/i.test(await ask(`Auto-publish v${version} to users once both Windows and macOS builds pass? (Y/n): `));
       const changes = run('git', ['status', '--short', '--untracked-files=all'], true);
       if (changes) {
         if (run('git', ['ls-remote', '--tags', 'origin', `refs/tags/v${version}`], true)) {
@@ -355,20 +361,19 @@ async function main() {
         run('git', ['commit', '-m', `Fix release preparation for v${version}`, '-m', 'Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>']);
       }
       if (run('git', ['status', '--porcelain', '--untracked-files=all'], true)) throw new Error('Resume requires a clean working tree');
+      console.log('\nRunning unattended from here — you can leave this window open.');
       run('git', ['push', 'origin', 'main']);
     }
 
     const sha = run('git', ['rev-parse', 'HEAD'], true);
 
-    // Optionally refresh the bundled DBS Connect end-user client from the
-    // latest dbs-connect release before building, so the installer carries it.
-    if ((await ask('Refresh bundled DBS Connect client from the latest dbs-connect release? (y/N): ')).toLowerCase() === 'y') {
+    if (refreshDbsConnect) {
       const fetch = spawnSync(process.execPath, [path.join(root, 'scripts', 'fetch-dbs-connect.js')], { stdio: 'inherit' });
       if (fetch.status !== 0) throw new Error('DBS Connect fetch failed — fix it or rerun and answer N to bundle the existing copy.');
     }
 
     await prepareDraftTag(run, ask, version, sha);
-    await buildAndPublish({ root, run, ask, version, sha, sleep: ms => new Promise(resolve => setTimeout(resolve, ms)) });
+    await buildAndPublish({ root, run, ask, version, sha, sleep: ms => new Promise(resolve => setTimeout(resolve, ms)), autoPublish });
   } catch (error) {
     console.error(error.releasePublished ? '\n[PUBLISH REQUESTED — VERIFICATION FAILED]' : '\n[RELEASE FAILED]', error.message);
     if (!error.releasePublished) {
