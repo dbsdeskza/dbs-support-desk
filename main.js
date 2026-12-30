@@ -2034,7 +2034,14 @@ function createWindow(startInTray = false) {
     console.log('Window is ready');
     // Set the version in the title bar
     mainWindow.setTitle(`DBS360 Support${STAGING_PREVIEW ? ' - Staging Preview' : LOCAL_LIVE_TEST ? ' - Local Live Test' : ''} v${version}`);
-    
+
+  });
+
+  // index.html's <title> and support-branding-ui.js overwrite the window title
+  // via document.title (branded provider name). Keep the version suffix.
+  mainWindow.on('page-title-updated', (event, title) => {
+    event.preventDefault();
+    mainWindow.setTitle(`${title}${STAGING_PREVIEW ? ' - Staging Preview' : LOCAL_LIVE_TEST ? ' - Local Live Test' : ''} v${version}`);
   });
 
   // Handle window close event (minimize to tray instead of quitting)

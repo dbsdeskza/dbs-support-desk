@@ -1185,6 +1185,10 @@ document.addEventListener('DOMContentLoaded', () => {
     supportBrandingUi = window.demoSupportBrandingUi.createSupportBrandingUi({
         document, invoke: (channel, ...args) => ipcRenderer.invoke(channel, ...args)
     });
+    ipcRenderer.invoke('get-app-version').then(v => {
+        const el = document.getElementById('app-version');
+        if (el && v) el.textContent = `v${v}`;
+    }).catch(() => {});
     refreshAgentLink();
     const select = document.getElementById('support-mode');
     ipcRenderer.on('show-support-settings', async () => {
