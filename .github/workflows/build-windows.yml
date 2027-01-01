@@ -1,0 +1,60 @@
+name: Build Windows app
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      # DBSConnect.exe is gitignored and bundled via extraResources — pull the
+      # latest published dbs-connect client, mirroring scripts/fetch-dbs-connect.js.
+      # Best-effort: the widget still builds without it (same as a local build
+      # where the fetch prompt is declined).
+      - name: Fetch bundled DBS Connect client
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/fetch-dbs-connect.js
+        continue-on-error: true
+
+      # Same artifact names the local release path enforces
+      # (scripts/release.js windowsArtifacts()).
+      - name: Build Windows app
+        run: |
+          npx electron-builder --win --publish never `
+            "--config.nsis.artifactName=DBS-Support-Desk-Setup-`${version}.`${ext}" `
+            "--config.portable.artifactName=DBS-Support-Desk-`${version}.`${ext}"
+        shell: pwsh
+
+      - name: Publish Windows assets to the version release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          $VERSION = node -p "require('./package.json').version"
+          $TAG = "v$VERSION"
+          gh release view $TAG
+          gh release upload $TAG dist/*.exe dist/*.blockmap dist/latest.yml --clobber
+
+      - name: Upload Windows artifacts (backup copy)
+        uses: actions/upload-artifact@v4
+        with:
+          retention-days: 2
+          name: dbs-support-desk-windows
+          path: |
+            dist/*.exe
+            dist/*.blockmap
+            dist/latest.yml

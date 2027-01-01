@@ -14,6 +14,8 @@ const demoCalls = {
     'agent-support-links-list': (...args) => window.demoAgent.listSupportLinks(...args),
     'agent-support-links-open': (...args) => window.demoAgent.openSupportLink(...args),
     'agent-support-links-clear': (...args) => window.demoAgent.clearSupportLinks(...args),
+    'agent-incidents-get': () => Promise.resolve({ success: true, incidents: [] }),
+    'agent-incidents-open-url': () => Promise.resolve({ success: false, error: 'Opening notice links is disabled in this demo.' }),
     'ticket-device-context': (...args) => window.demoAgent.getTicketContext(...args),
     'get-app-version': () => window.demoAgent.getVersion(),
     'widget-metrics': () => window.demoAgent.getWidgetMetrics(),
@@ -1165,9 +1167,11 @@ async function refreshAgentLink() {
 
 let supportLinksUi;
 let supportBrandingUi;
+let supportIncidentsUi;
 function renderSupportMode(status) {
     if (supportLinksUi) supportLinksUi.setEnrolled(status.enrolled);
     if (supportBrandingUi) supportBrandingUi.setEnrolled(status.enrolled);
+    if (supportIncidentsUi) supportIncidentsUi.setEnrolled(status.enrolled);
     document.getElementById('support-preferences').hidden = !status.enrolled;
     const select = document.getElementById('support-mode');
     if (document.activeElement !== select) select.value = status.supportMode;
@@ -1185,6 +1189,14 @@ document.addEventListener('DOMContentLoaded', () => {
     supportBrandingUi = window.demoSupportBrandingUi.createSupportBrandingUi({
         document, invoke: (channel, ...args) => ipcRenderer.invoke(channel, ...args)
     });
+    if (window.demoSupportIncidentsUi) {
+        supportIncidentsUi = window.demoSupportIncidentsUi.createSupportIncidentsUi({
+            document, invoke: (channel, ...args) => ipcRenderer.invoke(channel, ...args)
+        });
+        ipcRenderer.on('agent-incidents-changed', () => supportIncidentsUi.refresh());
+    } else {
+        console.warn('[incidents] demoSupportIncidentsUi missing — support-incidents-ui.js did not load');
+    }
     ipcRenderer.invoke('get-app-version').then(v => {
         const el = document.getElementById('app-version');
         if (el && v) el.textContent = `v${v}`;

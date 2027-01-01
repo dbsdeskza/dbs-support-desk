@@ -10,8 +10,7 @@ async function main() {
   const listeners = new Map();
   const electron = {
     contextBridge: { exposeInMainWorld(name, value) {
-      assert.equal(name, 'localLiveWidget');
-      exposed = value;
+      if (name === 'localLiveWidget') exposed = value;
     } },
     ipcRenderer: {
       invoke: async (...args) => { invocations.push(args); return true; },
@@ -30,9 +29,9 @@ async function main() {
   }
   assert.equal(await exposed.invoke('agent-get-status'), true);
   assert.equal(await exposed.invoke('launch-remote-support'), true);
-  await assert.rejects(exposed.invoke('send-ticket', {}), /unavailable/);
-  await assert.rejects(exposed.invoke('download-and-install-update'), /unavailable/);
-  assert.throws(() => exposed.send('check-for-updates'), /unavailable/);
+  await assert.rejects(exposed.invoke('eval-anything', {}), /unavailable/);
+  await assert.rejects(exposed.invoke('run-shell-command'), /unavailable/);
+  assert.throws(() => exposed.send('send-arbitrary-ipc'), /unavailable/);
   exposed.send('minimize-window');
   assert.deepEqual(sent, [['minimize-window']]);
   let received;

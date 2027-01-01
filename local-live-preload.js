@@ -7,13 +7,14 @@ const invokes = new Set([
   'agent-support-branding-get', 'agent-support-branding-clear',
   'agent-support-links-list', 'agent-support-links-open', 'agent-support-links-clear',
   'ticket-device-context', 'get-app-version', 'widget-metrics', 'launch-remote-support',
+  'agent-incidents-get', 'agent-incidents-open-url',
   'toolbox-status', 'toolbox-unlock', 'toolbox-lock', 'toolbox-run', 'send-ticket', 'get-system-info', 'download-and-install-update'
 ]);
 const sends = new Set(['close-app', 'minimize-window', 'check-for-updates']);
 const events = new Set([
   'set-theme', 'get-theme', 'system-theme-changed', 'show-support-settings',
   'tool-launched', 'tool-error', 'update-available', 'download-progress',
-  'update-downloaded', 'update-error', 'update-not-available'
+  'update-downloaded', 'update-error', 'update-not-available', 'agent-incidents-changed'
 ]);
 
 contextBridge.exposeInMainWorld('localLiveWidget', {

@@ -35,9 +35,19 @@ async function createBetaWidget({ show = false } = {}) {
       cpu: { currentLoad: metrics.cpuLoad }
     };
   });
-  require('./agent').init({ onReadiness() {} });
+  let win = null;
+  require('./agent').init({
+    onReadiness() {},
+    focusWidget: () => {
+      if (!win || win.isDestroyed()) return;
+      if (win.isMinimized()) win.restore();
+      win.show();
+      win.focus();
+    },
+    onIncidents: () => { if (win && !win.isDestroyed()) win.webContents.send('agent-incidents-changed'); }
+  });
   const isolated = session.fromPartition('dbs360-beta-widget', { cache: false });
-  const win = new BrowserWindow({
+  win = new BrowserWindow({
     width: 400, height: 800, minWidth: 380, minHeight: 600, show,
     title: 'DBS360 Support - Limited Demo',
     webPreferences: {

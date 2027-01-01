@@ -9,6 +9,10 @@ const { spawnSync } = require('child_process');
 const ROOT = path.resolve(__dirname, '..');
 const REPO = 'dbsdeskza/dbs-support-desk';
 const WORKFLOW = 'build-mac.yml';
+const WINDOWS_WORKFLOW = 'build-windows.yml';
+const THIS_PLATFORM = process.platform === 'darwin' ? 'mac' : 'windows';
+const OTHER_PLATFORM = THIS_PLATFORM === 'mac' ? 'windows' : 'mac';
+const PLATFORM_LABEL = { windows: 'Windows', mac: 'macOS' };
 const DOWNLOADS_URL = 'https://dbsedudesk360.web.app/downloads/';
 
 function command(root, executable, args, capture = false) {
@@ -93,12 +97,49 @@ function windowsArtifacts(root, version, buildStarted) {
   return names.map(name => path.join(dist, name));
 }
 
+function windowsArtifactNames(version) {
+  return [
+    `DBS-Support-Desk-Setup-${version}.exe`,
+    `DBS-Support-Desk-Setup-${version}.exe.blockmap`,
+    `DBS-Support-Desk-${version}.exe`,
+    'latest.yml'
+  ];
+}
+
+function macArtifacts(root, version, buildStarted) {
+  const dist = path.join(root, 'dist');
+  const names = ['latest-mac.yml'];
+  for (const arch of ['x64', 'arm64']) {
+    for (const ext of ['dmg', 'zip', 'dmg.blockmap', 'zip.blockmap']) {
+      names.push(`DBS-Support-Desk-${version}-${arch}.${ext}`);
+    }
+  }
+  const present = names.filter(name => {
+    try { return fs.statSync(path.join(dist, name)).isFile(); } catch { return false; }
+  });
+  const feed = present.find(name => name === 'latest-mac.yml');
+  const required = ['latest-mac.yml'];
+  for (const arch of ['x64', 'arm64']) {
+    for (const ext of ['dmg', 'zip']) required.push(`DBS-Support-Desk-${version}-${arch}.${ext}`);
+  }
+  for (const name of required) {
+    if (!present.includes(name)) throw new Error(`Missing macOS build artifact: dist/${name}`);
+  }
+  for (const name of present) {
+    const stat = fs.statSync(path.join(dist, name));
+    if (!stat.size || stat.mtimeMs < buildStarted - 10000) {
+      throw new Error(`Missing, empty or stale macOS artifact: ${name}`);
+    }
+  }
+  return present.map(name => path.join(dist, name));
+}
+
 function verifyReleaseAssets(release, version, windows, macFeed) {
   if (!release.isDraft || release.isPrerelease || release.tagName !== `v${version}`) {
     throw new Error('Expected the version release to remain a non-prerelease draft');
   }
   const available = new Map((release.assets || []).map(asset => [asset.name, asset]));
-  const required = [...windows.map(file => path.basename(file)), 'latest-mac.yml'];
+  const required = [...windowsArtifactNames(version), 'latest-mac.yml'];
   for (const name of required) {
     if (!available.has(name) || !Number.isFinite(available.get(name).size) || available.get(name).size <= 0) {
       throw new Error(`Release artifact is missing or empty: ${name}`);
@@ -200,7 +241,32 @@ async function prepareDraftTag(run, ask, version, sha) {
   ensureRemoteTag(run, version, sha);
 }
 
-async function buildAndPublish({ root, run, ask, version, sha, sleep, verifyPublished = verifyPublishedDownloads, autoPublish = false }) {
+async function runCiWorkflow(run, workflow, tag, sha, sleep) {
+  const runArgs = ['run', 'list', '--repo', REPO, '--workflow', workflow, '--limit', '100',
+    '--json', 'databaseId,headSha,headBranch,event,status,conclusion'];
+  const previous = new Set(readJson(run, 'gh', runArgs).map(item => item.databaseId));
+  run('gh', ['workflow', 'run', workflow, '--repo', REPO, '--ref', tag]);
+  let build;
+  for (let i = 0; i < 20 && !build; i++) {
+    await sleep(3000);
+    build = readJson(run, 'gh', runArgs).find(item =>
+      !previous.has(item.databaseId) && item.event === 'workflow_dispatch' &&
+      item.headSha === sha && item.headBranch === tag);
+  }
+  if (!build) throw new Error(`Could not identify the new ${workflow} run; release remains a draft`);
+  console.log(`\n[${workflow}] Waiting for workflow run ${build.databaseId}...`);
+  run('gh', ['run', 'watch', String(build.databaseId), '--repo', REPO, '--exit-status']);
+}
+
+// Which platform artifacts are already on the draft release.
+function releaseAssetStatus(release, version) {
+  const available = new Set((release.assets || []).filter(a => a.size > 0).map(a => a.name));
+  const windowsDone = windowsArtifactNames(version).every(name => available.has(name));
+  const macDone = available.has('latest-mac.yml');
+  return { windowsDone, macDone };
+}
+
+async function buildAndPublish({ root, run, ask, version, sha, sleep, verifyPublished = verifyPublishedDownloads, autoPublish = false, plan = { windows: 'local', mac: 'ci' } }) {
   const tag = `v${version}`;
   const releaseArgs = ['release', 'view', tag, '--repo', REPO, '--json', 'tagName,isDraft,isPrerelease,assets'];
   const draft = readJson(run, 'gh', releaseArgs);
@@ -211,37 +277,53 @@ async function buildAndPublish({ root, run, ask, version, sha, sleep, verifyPubl
     throw new Error('Working tree changed after the release commit; do not build from uncommitted changes');
   }
 
-  const started = Date.now();
-  run(process.execPath, [
-    path.join(root, 'node_modules', 'electron-builder', 'cli.js'), '--win', '--publish', 'never',
-    '--config.nsis.artifactName=DBS-Support-Desk-Setup-${version}.${ext}',
-    '--config.portable.artifactName=DBS-Support-Desk-${version}.${ext}'
-  ]);
-  const windows = windowsArtifacts(root, version, started);
-  if (run('git', ['status', '--porcelain', '--untracked-files=all'], true)) {
-    throw new Error('Working tree changed during the Windows build; release remains a draft');
+  // plan: { windows: 'local'|'ci'|'skip', mac: 'local'|'ci'|'skip' }
+  // 'skip' means the other device will fill that platform in via the draft —
+  // the release itself is the transport, so no CI minutes are spent.
+  const localWindows = [];
+  if (plan.windows === 'local') {
+    const started = Date.now();
+    run(process.execPath, [
+      path.join(root, 'node_modules', 'electron-builder', 'cli.js'), '--win', '--publish', 'never',
+      '--config.nsis.artifactName=DBS-Support-Desk-Setup-${version}.${ext}',
+      '--config.portable.artifactName=DBS-Support-Desk-${version}.${ext}'
+    ]);
+    const windows = windowsArtifacts(root, version, started);
+    if (run('git', ['status', '--porcelain', '--untracked-files=all'], true)) {
+      throw new Error('Working tree changed during the Windows build; release remains a draft');
+    }
+    run('gh', ['release', 'upload', tag, ...windows, '--repo', REPO, '--clobber']);
+    localWindows.push(...windows);
+  } else if (plan.windows === 'ci') {
+    await runCiWorkflow(run, WINDOWS_WORKFLOW, tag, sha, sleep);
   }
-  run('gh', ['release', 'upload', tag, ...windows, '--repo', REPO, '--clobber']);
 
-  const runArgs = ['run', 'list', '--repo', REPO, '--workflow', WORKFLOW, '--limit', '100',
-    '--json', 'databaseId,headSha,headBranch,event,status,conclusion'];
-  const previous = new Set(readJson(run, 'gh', runArgs).map(item => item.databaseId));
-  run('gh', ['workflow', 'run', WORKFLOW, '--repo', REPO, '--ref', tag]);
-  let build;
-  for (let i = 0; i < 20 && !build; i++) {
-    await sleep(3000);
-    build = readJson(run, 'gh', runArgs).find(item =>
-      !previous.has(item.databaseId) && item.event === 'workflow_dispatch' &&
-      item.headSha === sha && item.headBranch === tag);
+  if (plan.mac === 'local') {
+    const started = Date.now();
+    run(process.execPath, [
+      path.join(root, 'node_modules', 'electron-builder', 'cli.js'), '--mac', '--publish', 'never'
+    ]);
+    const mac = macArtifacts(root, version, started);
+    if (run('git', ['status', '--porcelain', '--untracked-files=all'], true)) {
+      throw new Error('Working tree changed during the macOS build; release remains a draft');
+    }
+    run('gh', ['release', 'upload', tag, ...mac, '--repo', REPO, '--clobber']);
+  } else if (plan.mac === 'ci') {
+    await runCiWorkflow(run, WORKFLOW, tag, sha, sleep);
   }
-  if (!build) throw new Error('Could not identify the new macOS workflow run; release remains a draft');
-  console.log(`\n[macOS] Waiting for workflow run ${build.databaseId}...`);
-  run('gh', ['run', 'watch', String(build.databaseId), '--repo', REPO, '--exit-status']);
 
   const ready = readJson(run, 'gh', releaseArgs);
+  const status = releaseAssetStatus(ready, version);
+  if (!status.windowsDone || !status.macDone) {
+    const missing = [!status.windowsDone && 'Windows', !status.macDone && 'macOS'].filter(Boolean).join(' + ');
+    console.log(`\nDraft v${version} updated — ${missing} artifact(s) still missing.`);
+    console.log('Run the release on the other device (or re-run here with a CI build) and choose "Resume draft" to finish.');
+    return false;
+  }
+
   const macFeed = run('gh', ['release', 'download', tag, '--repo', REPO,
     '--pattern', 'latest-mac.yml', '--output', '-'], true);
-  verifyReleaseAssets(ready, version, windows, macFeed);
+  verifyReleaseAssets(ready, version, localWindows, macFeed);
   if (run('git', ['status', '--porcelain', '--untracked-files=all'], true)) {
     throw new Error('Working tree changed during the release; draft was not published');
   }
@@ -268,6 +350,18 @@ async function buildAndPublish({ root, run, ask, version, sha, sleep, verifyPubl
   }
   console.log(`\nDBS Support Desk v${version} is published. Downloads page is ready: ${DOWNLOADS_URL}`);
   return true;
+}
+
+async function askBuildPlan(ask) {
+  const local = THIS_PLATFORM, other = OTHER_PLATFORM;
+  console.log('\nBuild plan:');
+  console.log(`  [1] Build ${PLATFORM_LABEL[local]} here + ${PLATFORM_LABEL[other]} on GitHub CI`);
+  console.log(`  [2] Build ${PLATFORM_LABEL[local]} here only — finish on my ${PLATFORM_LABEL[other]} machine (no CI minutes)`);
+  console.log('  [3] Build both on GitHub CI (this device only commits + publishes)');
+  const pick = await ask('Select build plan: ');
+  if (pick === '2') return { [local]: 'local', [other]: 'skip' };
+  if (pick === '3') return { windows: 'ci', mac: 'ci' };
+  return { [local]: 'local', [other]: 'ci' };
 }
 
 async function main() {
@@ -313,6 +407,7 @@ async function main() {
     let version = current;
     let refreshDbsConnect = false;
     let autoPublish = false;
+    let plan = { windows: 'local', mac: 'ci' };
     if (choice !== '5') {
       version = choice === '4' ? await ask('New version (X.Y.Z): ')
         : bumpVersion(current, { '1': 'patch', '2': 'minor', '3': 'major' }[choice]);
@@ -324,11 +419,16 @@ async function main() {
       }
       const notes = (await ask('Short release notes: ')) || `DBS Support Desk v${version} maintenance update`;
       refreshDbsConnect = (await ask('Refresh bundled DBS Connect client from the latest dbs-connect release? (y/N): ')).toLowerCase() === 'y';
-      autoPublish = !/^n/i.test(await ask(`Auto-publish v${version} to users once both Windows and macOS builds pass? (Y/n): `));
+      plan = await askBuildPlan(ask);
+      if (plan.windows !== 'skip' && plan.mac !== 'skip') {
+        autoPublish = !/^n/i.test(await ask(`Auto-publish v${version} to users once both builds pass? (Y/n): `));
+      }
       const status = run('git', ['status', '--short', '--untracked-files=all'], true);
       console.log('\nChanges to include:\n' + (status || '  (version files only)'));
       console.log('Review every file, including untracked files. Do not include secrets.');
-      console.log(`\nRelease v${version}: commit ALL changes, build Windows, build macOS on GitHub, then ${autoPublish ? 'publish automatically' : 'leave as draft'}.`);
+      const planText = [plan.windows === 'local' && 'Windows locally', plan.windows === 'ci' && 'Windows on GitHub',
+        plan.mac === 'local' && 'macOS locally', plan.mac === 'ci' && 'macOS on GitHub'].filter(Boolean).join(', ');
+      console.log(`\nRelease v${version}: commit ALL changes, build ${planText}, then ${autoPublish ? 'publish automatically' : plan.windows === 'skip' || plan.mac === 'skip' ? 'finish on the other device' : 'leave as draft'}.`);
       console.log('DBS360 Cloud Functions are deployed separately.');
       if ((await ask('Include these changes and proceed? (y/N): ')).toLowerCase() !== 'y') return;
       updateVersions(root, version);
@@ -343,12 +443,29 @@ async function main() {
     } else {
       if (compareVersions(version, latestVersion) <= 0) throw new Error('Draft version is not newer than the latest published release');
       const draft = readJson(run, 'gh', ['release', 'view', `v${version}`, '--repo', REPO,
-        '--json', 'tagName,isDraft,isPrerelease']);
+        '--json', 'tagName,isDraft,isPrerelease,assets']);
       if (draft.tagName !== `v${version}` || !draft.isDraft || draft.isPrerelease) {
         throw new Error('Resume requires the correct unpublished, non-prerelease draft');
       }
+      // Fill in whichever platform artifacts are still missing from the draft.
+      // The local platform builds here; the other goes to CI or stays skipped
+      // so the remaining device can finish via this same resume path.
+      const status0 = releaseAssetStatus(draft, version);
+      plan = { windows: status0.windowsDone ? 'skip' : 'missing', mac: status0.macDone ? 'missing' : 'skip' };
+      for (const platform of ['windows', 'mac']) {
+        if (plan[platform] !== 'missing') continue;
+        if (platform === THIS_PLATFORM) {
+          console.log(`\n${PLATFORM_LABEL[platform]} artifacts are missing — building them on this device.`);
+          plan[platform] = 'local';
+        } else {
+          const pick = (await ask(`${PLATFORM_LABEL[platform]} artifacts are missing. Build on GitHub CI? (y = CI / anything else = leave for my ${PLATFORM_LABEL[platform]} machine): `)).toLowerCase();
+          plan[platform] = pick === 'y' ? 'ci' : 'skip';
+        }
+      }
       refreshDbsConnect = (await ask('Refresh bundled DBS Connect client from the latest dbs-connect release? (y/N): ')).toLowerCase() === 'y';
-      autoPublish = !/^n/i.test(await ask(`Auto-publish v${version} to users once both Windows and macOS builds pass? (Y/n): `));
+      if (plan.windows !== 'skip' && plan.mac !== 'skip') {
+        autoPublish = !/^n/i.test(await ask(`Auto-publish v${version} to users once both builds pass? (Y/n): `));
+      }
       const changes = run('git', ['status', '--short', '--untracked-files=all'], true);
       if (changes) {
         if (run('git', ['ls-remote', '--tags', 'origin', `refs/tags/v${version}`], true)) {
@@ -373,7 +490,7 @@ async function main() {
     }
 
     await prepareDraftTag(run, ask, version, sha);
-    await buildAndPublish({ root, run, ask, version, sha, sleep: ms => new Promise(resolve => setTimeout(resolve, ms)), autoPublish });
+    await buildAndPublish({ root, run, ask, version, sha, sleep: ms => new Promise(resolve => setTimeout(resolve, ms)), autoPublish, plan });
   } catch (error) {
     console.error(error.releasePublished ? '\n[PUBLISH REQUESTED — VERIFICATION FAILED]' : '\n[RELEASE FAILED]', error.message);
     if (!error.releasePublished) {

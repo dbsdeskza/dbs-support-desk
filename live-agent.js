@@ -13,7 +13,7 @@
  * server-side via revokeDevice.
  */
 
-const { app, ipcMain, shell } = require('electron');
+const { app, ipcMain, shell, Notification } = require('electron');
 const https = require('https');
 const os = require('os');
 const fs = require('fs');
@@ -43,9 +43,11 @@ const FIRST_BEAT_DELAY_MS = 15 * 1000;
 let getRemoteId = null;          // injected by main.js (RustDesk ID lookup)
 let isRemoteRunning = null;      // injected: () => Promise<bool> — QS up?
 let launchRemote = null;         // injected: () => Promise — start the QS
+let focusWidget = null;          // injected: () => void — bring the widget window forward
 let confirmReady;
 let onReadiness = () => {};
 let onBranding = () => {};
+let onIncidents = () => {};      // injected: (list) => void — push feed updates to the widget
 let heartbeatTimer = null;
 let pollTimer = null;
 let sampleTimer, wakeTimer, monitoring, inventorySent, lastPoll, lastStatus, pendingStart;
@@ -56,6 +58,48 @@ const state = { lastSeen: null, lastError: null };
 // device in EduDesk's check manager). Persisted on the enrolment record so
 // a freshly restarted agent still reports before its first poll lands.
 let watchedServices = [];
+// Latest service notices broadcast to this device's organisation — refreshed
+// on every poll; read by the widget via agent-incidents-get.
+let latestIncidents = [];
+// Critical notices also fire a native OS notification — the banner only helps
+// while the widget window is open. Keyed per incident id so a notice alerts
+// once, not on every poll.
+const notifiedIncidents = new Set();
+// Brand name for OS notification titles — the toast's app-name header is the
+// product name, so the support provider's brand has to ride in the text.
+// Fetched once via the same branding endpoint the widget header uses.
+let notificationBrand = '';
+let notificationBrandTried = false;
+
+function ensureNotificationBrand() {
+  if (notificationBrandTried) return;
+  notificationBrandTried = true;
+  supportBranding.get()
+    .then(b => { notificationBrand = b && typeof b.displayName === 'string' ? b.displayName.slice(0, 80) : ''; })
+    .catch(() => { notificationBrandTried = false; });   // transient — retry next poll
+}
+
+function notifyCriticalIncidents(list) {
+  ensureNotificationBrand();
+  const active = new Set(list.map(i => i && i.id));
+  for (const id of notifiedIncidents) if (!active.has(id)) notifiedIncidents.delete(id);
+  for (const i of list) {
+    if (!i || i.severity !== 'critical' || i.state !== 'active' || notifiedIncidents.has(i.id)) continue;
+    notifiedIncidents.add(i.id);
+    try {
+      if (Notification.isSupported()) {
+        const source = String(i.author || notificationBrand || '').trim();
+        const title = String(i.title || 'Service incident');
+        const n = new Notification({
+          title: source ? `${source} — ${title}` : title,
+          body: String(i.body || '').slice(0, 240)
+        });
+        n.on('click', () => { if (focusWidget) focusWidget(); });
+        n.show();
+      }
+    } catch (e) { log.warn(`[agent] incident notification failed: ${e.message}`); }
+  }
+}
 let ticketIdentity, retryAt = 0, failures = 0;
 
 const deviceFile = () => path.join(app.getPath('userData'), 'edudesk-device.json');
@@ -503,6 +547,11 @@ async function poll() {
         if (cur) saveDevice({ ...cur, watchedServices: w });
       }
     }
+    if (Array.isArray(res.incidents)) {
+      latestIncidents = res.incidents.slice(0, 20);
+      notifyCriticalIncidents(latestIncidents);
+      try { onIncidents(latestIncidents); } catch (_) {}
+    }
     retryAt = failures = 0;
     lastPoll = started;
     lastStatus = remoteUp;
@@ -574,6 +623,11 @@ async function offerReady(deviceId) {
 function stopLoop() {
   supportLinks.clear();
   supportBranding.clear();
+  latestIncidents = [];
+  notifiedIncidents.clear();
+  notificationBrand = '';
+  notificationBrandTried = false;
+  try { onIncidents([]); } catch (_) {}
   onBranding(null);
   onReadiness(null, null);
   clearTimeout(wakeTimer);
@@ -618,9 +672,11 @@ function init(opts) {
   if (remoteFlow) remoteFlow.start({ heartbeatSoon: () => { if (loadDevice()) heartbeat(); } });
   isRemoteRunning = opts && opts.isRemoteRunning;
   launchRemote = opts && opts.launchRemote;
+  focusWidget = opts && opts.focusWidget;
   confirmReady = opts.confirmReady;
   onReadiness = opts.onReadiness || onReadiness;
   onBranding = opts.onBranding || onBranding;
+  onIncidents = opts.onIncidents || onIncidents;
 
   ipcMain.handle('ticket-device-context', () => {
     if (!loadDevice()) return null;
@@ -681,6 +737,13 @@ function init(opts) {
     catch (error) { return { success: false, error: error.message }; }
   });
   ipcMain.handle('agent-support-links-clear', () => { supportLinks.clear(); });
+  ipcMain.handle('agent-incidents-get', () => ({ success: true, incidents: latestIncidents }));
+  ipcMain.handle('agent-incidents-open-url', async (_event, url) => {
+    const text = String(url || '');
+    if (!/^https:\/\/\S{1,500}$/.test(text)) return { success: false, error: 'Invalid link.' };
+    try { await shell.openExternal(text); return { success: true }; }
+    catch (e) { return { success: false, error: e.message }; }
+  });
   ipcMain.handle('agent-unlink', async () => {
     const dev = loadDevice();
     if (!dev) return { success: true };

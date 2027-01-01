@@ -2029,6 +2029,12 @@ function createWindow(startInTray = false) {
   // Load the index.html file
   mainWindow.loadFile(path.join(__dirname, 'index.html'));
 
+  // Renderer warnings/errors surface in the npm start console — DevTools is
+  // blocked in some environments, so this is the debug channel for the widget.
+  mainWindow.webContents.on('console-message', (_event, level, message) => {
+    if (level >= 2) console.log(`[renderer] ${message}`);
+  });
+
   // Show the window when it's ready
   mainWindow.once('ready-to-show', () => {
     console.log('Window is ready');
@@ -2942,6 +2948,12 @@ function checkIconFiles() {
   return null;
 }
 
+// Windows toasts show the name/icon registered for the AppUserModelID — dev
+// defaults to "electron.app.Electron". Matching the packaged appId makes dev
+// notifications resolve to the installed app's identity; packaged builds set
+// the same value via electron-builder, so this is a no-op there.
+app.setAppUserModelId('com.dbs.supportdesk');
+
 app.whenReady().then(() => {
   console.log('App starting...');
   
@@ -2971,6 +2983,12 @@ app.whenReady().then(() => {
     getRustdeskId: null,
     getDbsConnectId: () => {
       try {
+        if (PLATFORM_CONFIG.isMac) {
+          return ensureDbsConnectMacApp()
+            .then(macApp => (macApp && macApp.binaryPath && fs.existsSync(macApp.binaryPath))
+              ? getRemoteSupportId(macApp.binaryPath).catch(() => null) : null)
+            .catch(() => null);
+        }
         const p = getDbsConnectExePath();
         if (!p || !fs.existsSync(p)) return null;
         return getRemoteSupportId(p).catch(() => null);
@@ -3020,7 +3038,9 @@ app.whenReady().then(() => {
       const wakeProvider = remoteSupportFlowRef && remoteSupportFlowRef.currentProvider ? remoteSupportFlowRef.currentProvider() : 'rustdesk';
       if (wakeProvider === 'dbsconnect') { await launchDbsConnectApp(); return; }
       if (!await isRemoteSupportRunning()) await launchRemoteSupportApp(null);
-    }
+    },
+    focusWidget: showSupportDesk,
+    onIncidents: () => { if (mainWindow) mainWindow.webContents.send('agent-incidents-changed'); }
   });
   
   // A development run must not replace the installed widget's login item.

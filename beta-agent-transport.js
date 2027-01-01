@@ -4,7 +4,7 @@ const http = require('node:http');
 const https = require('node:https');
 
 const ENDPOINTS = new Set([
-  'enrollDevice', 'deviceHeartbeat', 'devicePoll', 'deviceSupportLinks', 'deviceSupportBranding', 'unlinkDeviceAgent',
+  'enrollDevice', 'deviceHeartbeat', 'devicePoll', 'deviceSupportLinks', 'deviceSupportBranding', 'deviceIncidents', 'unlinkDeviceAgent',
   'betaSupportVerificationStart', 'betaSupportVerificationVerify', 'betaSupportTicketSubmit', 'deviceSupportTicket'
 ]);
 

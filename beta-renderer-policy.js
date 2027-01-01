@@ -6,7 +6,7 @@ const { fileURLToPath } = require('node:url');
 
 const ASSETS = [
   'index.html', 'widget.css', 'beta-local.css', 'renderer.js',
-  'support-branding-ui.js', 'support-links-ui.js', 'toolbox-ui.js'
+  'support-branding-ui.js', 'support-links-ui.js', 'support-incidents-ui.js', 'toolbox-ui.js'
 ];
 
 function installRendererPolicy(session, contents, assetsDirectory) {

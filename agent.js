@@ -1,6 +1,6 @@
 // Beta agent: fictional device data only; remote software never runs.
 
-const { app, ipcMain } = require('electron');
+const { app, ipcMain, Notification } = require('electron');
 const { postJson } = require('./beta-agent-transport');
 const { createSupportLinks } = require('./support-links');
 const { createSupportBranding } = require('./support-branding');
@@ -31,6 +31,42 @@ const state = { lastSeen: null, lastError: null };
 // device in EduDesk's check manager). Persisted on the enrolment record so
 // a freshly restarted agent still reports before its first poll lands.
 let watchedServices = [];
+let latestIncidents = [];
+const notifiedIncidents = new Set();
+let focusWidget = null;          // injected by init — bring the widget window forward
+let onIncidents = () => {};      // injected: (list) => void — push feed updates to the widget
+let notificationBrand = '';
+let notificationBrandTried = false;
+
+function ensureNotificationBrand() {
+  if (notificationBrandTried) return;
+  notificationBrandTried = true;
+  supportBranding.get()
+    .then(b => { notificationBrand = b && typeof b.displayName === 'string' ? b.displayName.slice(0, 80) : ''; })
+    .catch(() => { notificationBrandTried = false; });
+}
+
+function notifyCriticalIncidents(list) {
+  ensureNotificationBrand();
+  const active = new Set(list.map(i => i && i.id));
+  for (const id of notifiedIncidents) if (!active.has(id)) notifiedIncidents.delete(id);
+  for (const i of list) {
+    if (!i || i.severity !== 'critical' || i.state !== 'active' || notifiedIncidents.has(i.id)) continue;
+    notifiedIncidents.add(i.id);
+    try {
+      if (Notification.isSupported()) {
+        const source = String(i.author || notificationBrand || '').trim();
+        const title = String(i.title || 'Service incident');
+        const n = new Notification({
+          title: source ? `${source} — ${title}` : title,
+          body: String(i.body || '').slice(0, 240)
+        });
+        n.on('click', () => { if (focusWidget) focusWidget(); });
+        n.show();
+      }
+    } catch (e) { log.warn(`[demo-agent] incident notification failed: ${e.message}`); }
+  }
+}
 let ticketIdentity, retryAt = 0, failures = 0;
 
 const deviceFile = () => path.join(app.getPath('userData'), 'edudesk-device.json');
@@ -171,6 +207,11 @@ async function poll() {
         if (cur) saveDevice({ ...cur, watchedServices: w });
       }
     }
+    if (Array.isArray(res.incidents)) {
+      latestIncidents = res.incidents.slice(0, 20);
+      notifyCriticalIncidents(latestIncidents);
+      try { onIncidents(latestIncidents); } catch (_) {}
+    }
     retryAt = failures = 0;
     lastPoll = started;
     lastStatus = remoteUp;
@@ -215,6 +256,11 @@ function startLoop() {
 function stopLoop() {
   supportLinks.clear();
   supportBranding.clear();
+  latestIncidents = [];
+  notifiedIncidents.clear();
+  notificationBrand = '';
+  notificationBrandTried = false;
+  try { onIncidents([]); } catch (_) {}
   onReadiness(null, null);
   clearInterval(sampleTimer);
   monitoring = null;
@@ -284,6 +330,8 @@ async function shutdown() {
 function init(opts) {
   assertDemoProfile(app);
   onReadiness = opts.onReadiness || onReadiness;
+  focusWidget = opts && opts.focusWidget;
+  onIncidents = (opts && opts.onIncidents) || onIncidents;
 
   ipcMain.handle('ticket-device-context', () => {
     if (!loadDevice()) return null;
@@ -327,6 +375,10 @@ function init(opts) {
     catch (error) { return { success: false, error: error.message }; }
   });
   ipcMain.handle('agent-support-links-clear', () => { supportLinks.clear(); });
+  ipcMain.handle('agent-incidents-get', () => ({ success: true, incidents: latestIncidents }));
+  ipcMain.handle('agent-incidents-open-url', async () => {
+    throw new Error('Opening notice links is disabled in the local beta.');
+  });
   ipcMain.handle('agent-unlink', () => unlink());
 
   // Resume an existing enrolment (device.json persisted across restarts)
