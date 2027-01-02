@@ -451,7 +451,7 @@ async function main() {
       // The local platform builds here; the other goes to CI or stays skipped
       // so the remaining device can finish via this same resume path.
       const status0 = releaseAssetStatus(draft, version);
-      plan = { windows: status0.windowsDone ? 'skip' : 'missing', mac: status0.macDone ? 'missing' : 'skip' };
+      plan = { windows: status0.windowsDone ? 'skip' : 'missing', mac: status0.macDone ? 'skip' : 'missing' };
       for (const platform of ['windows', 'mac']) {
         if (plan[platform] !== 'missing') continue;
         if (platform === THIS_PLATFORM) {
