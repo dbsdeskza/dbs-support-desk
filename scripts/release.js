@@ -20,7 +20,9 @@ function command(root, executable, args, capture = false) {
   const result = spawnSync(executable, args, {
     cwd: root,
     encoding: 'utf8',
-    stdio: capture ? ['ignore', 'pipe', 'pipe'] : 'inherit'
+    // Never inherit stdin — release prompts go through readline, and an
+    // inherited open stdin pipe deadlocks spawnSync children on Windows.
+    stdio: capture ? ['ignore', 'pipe', 'pipe'] : ['ignore', 'inherit', 'inherit']
   });
   if (result.error) throw result.error;
   if (result.status !== 0) {
